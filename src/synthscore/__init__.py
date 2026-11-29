@@ -7,6 +7,7 @@ from ._evaluate import CrossValidationReport, evaluate_samples
 from ._samples import make_splits
 from .metrics import (
     conditional,
+    copies,
     joint,
     marginal,
     numeric_grid,
@@ -26,6 +27,7 @@ __all__ = [
     "TableSchema",
     "compare_runs",
     "conditional",
+    "copies",
     "diagnose",
     "evaluate_samples",
     "joint",

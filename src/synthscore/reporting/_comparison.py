@@ -137,7 +137,8 @@ def _detail_charts(
         # value that varies keeps its own plot.
         references = _holdout_references(rows, name, names)
         merged = {field_spec(field, name).holdout for field in references}
-        holdout_label = _holdout_label(rows, names, target)
+        # Copy checks always compare with held-out rows, whatever the target is.
+        holdout_label = _holdout_label(rows, names, "holdout" if name == "copies" else target)
         for field in fields:
             if field in merged:
                 continue

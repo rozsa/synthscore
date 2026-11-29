@@ -21,6 +21,12 @@ LABELS = {
     "cat_entropy_gap": "Categorical Entropy Gap", "cat_novel_mass": "Novel Category Mass",
     "num_num_spearman_mae": "Spearman Correlation Error",
     "cat_cat_cramers_v_mae": "Cramér's V Error", "num_cat_eta_mae": "Correlation Ratio Error",
+    "exact_excess": "Exact Copy Excess", "near_excess": "Near-Copy Excess",
+    "synth_exact_share": "Generated Exact Copy Share", "synth_near_share": "Generated Near-Copy Share",
+    "holdout_exact_share": "Holdout Exact Copy Share", "holdout_near_share": "Holdout Near-Copy Share",
+    "near_cutoff": "Near-Copy Distance Cutoff", "distance_ratio": "Distance to Training Ratio",
+    "n_synth_scored": "Generated Rows Checked",
+    "n_holdout_scored": "Holdout Rows Checked",
     "crps": "Per-Input CRPS", "atom_error": "Per-Input Spike Rate Error",
     "pair_tvd": "Pairwise TVD", "n_valid_real": "{count}",
     "n_valid_synth": "Observed Generated Count", "mass_gap": "Spike Share Gap",
@@ -44,6 +50,7 @@ ROW_KEYS = {
     "strong_summary": ["kind"], "checks": ["column"], "groups": ["numerical", "categorical", "category"],
     "quantiles": ["column", "quantile"], "tails": ["column", "side", "quantile"],
     "asymmetry": ["column"], "spikes": ["column", "atom"], "grids": ["column"],
+    "copies": ["compared"],
 }
 COLORS = (
     "#246F78", "#AD5837", "#68706A", "#575897", "#8A642C",
@@ -78,6 +85,7 @@ SCORE_SPAN = {
     **dict.fromkeys((
         "num_ks", "num_std_gap", "num_iqr_gap", "num_tail_gap", "cat_tvd", "cat_entropy_gap",
         "cat_novel_mass", "missing_rate_gap", "pair_tvd", "atom_error", "off_grid_rate",
+        "exact_excess", "near_excess",
     ), _SHARE),
     **dict.fromkeys((
         "num_wasserstein", "num_mean_shift", "crps", "mean_distance_steps",
@@ -139,6 +147,8 @@ SCORE_MEANINGS = {
     "mean_distance_steps": "Average distance from the allowed number grid, in grid steps",
     "crps": "How well each input's generated values predict its own outcomes",
     "atom_error": "Error in each input's chance of an exact, often repeated value",
+    "exact_excess": "Extra rows identical to training rows, compared with held-out rows",
+    "near_excess": "Extra rows very close to training rows, compared with held-out rows",
 }
 
 _LOWER = Field("Lower is better")
@@ -178,6 +188,7 @@ FIELDS = {
         f"synth_{name}": Field(holdout=f"real_{name}")
         for name in ("mass", "smear", "leakage", "lower_mass", "upper_mass")
     },
+    **{f"synth_{kind}_share": Field(holdout=f"holdout_{kind}_share") for kind in ("exact", "near")},
     "entropy_synth": Field(holdout="entropy_real"),
     "n_categories_synth": Field(holdout="n_categories_real"),
     **{

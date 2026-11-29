@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from ._stats import bootstrap_ks_cutoff
-from .metrics import conditional, joint, marginal, numeric_grid, numeric_shape, point_mass
+from .metrics import conditional, copies, joint, marginal, numeric_grid, numeric_shape, point_mass
 from .metrics._base import MetricReport, _ks_selection
 from .schema import TableSchema
 
@@ -43,6 +43,7 @@ def diagnose(
     random_state: int = 0,
     grids: Mapping[str, numeric_grid.Grid] | None = None,
     _cutoff_cache: _CutoffCache | None = None,
+    _holdout: pd.DataFrame | None = None,
 ) -> MetricReport:
     """Run marginal, pairwise, and conditional screens with optional detail.
 
@@ -71,6 +72,10 @@ def diagnose(
     tail, asymmetry, and spike tables appear if numeric follow-up ran.
     Pass ``grids`` to check the supplied values against those rules in either
     mode. Grid checks do not modify the input tables.
+
+    With a ``reference``, the checks in :mod:`synthscore.metrics.copies` also
+    run. They assume that ``reference`` holds the generator's training rows and
+    that the generator never saw ``real``.
     """
     if isinstance(n_resamples, bool) or not isinstance(n_resamples, Integral) or n_resamples < 20:
         raise ValueError("n_resamples must be an integer of at least 20")
@@ -119,6 +124,14 @@ def diagnose(
 
     details = {**marginals.details, **pairs.details, "checks": checks, "groups": groups}
     scores = {**marginals.scores, **pairs.scores}
+    if reference is not None:
+        # Copies need real rows to compare with, even when ``real`` is another target.
+        copy_report = copies.evaluate(
+            real if _holdout is None else _holdout, synth, schema, reference=reference,
+            random_state=random_state,
+        )
+        details.update(copy_report.details)
+        scores.update(copy_report.scores)
     if grids is not None:
         grid_report = numeric_grid.evaluate(real, synth, schema, grids=grids)
         details.update(grid_report.details)

@@ -2,8 +2,9 @@
 
 Compare synthetic tables with real data. Use the per-column and per-pair
 results to find where a generator changes category frequencies, loses
-relationships, blurs repeated values, or misses a tail. Compare models and
-settings across repeated data splits, and export the results as PDF reports.
+relationships, blurs repeated values, or misses a tail. Check whether it copies
+its training rows. Compare models and settings across repeated data splits, and
+export the results as PDF reports.
 
 The project is pre-alpha.
 
@@ -62,20 +63,85 @@ KS within each group too, even when the overall column or pair score is zero.
 The `checks` and `groups` tables show the KS cutoff, what was skipped, and
 where data was missing.
 
+The cutoff estimates how large the KS distance can be from sampling variation
+alone. By default, `diagnose` calculates it as follows:
+
+1. Draw two samples with replacement from the reference. Their sizes match the
+   numbers of non-missing values in the real and synthetic data being compared.
+2. Compute the KS distance between the two samples.
+3. Repeat this 199 times and take the 95th percentile of the distances.
+
+If you don't pass `reference`, the samples are drawn from `real`.
+
+Some data is too small for a cutoff. Calculating one takes at least 20
+non-missing values in the reference, and at least 2 each in the real and
+synthetic data. Without a cutoff, any KS distance above zero gets detailed
+checks. If the real or synthetic data has no values to compare, there is no KS
+distance and no detailed checks.
+
+With `full=True`, `diagnose` skips the cutoffs, runs detailed checks on every
+numerical column, and reports all available details. The aggregate scores are
+the same either way.
+
 `report.details["spikes"]` has one row per detected value. A negative
 `mass_gap` means the generator produced that exact value less often than the
 real data. The table appears only if at least one column gets detailed checks.
-Use `full=True` to run them on every numerical column.
 
-The default cutoff is the 95th percentile of 199 KS distances between
-samples drawn with replacement from the real reference. The draws match
-the usable counts in the two tables being compared. Without a separate
-reference, they come from the real comparison table. There is no cutoff if the
-reference has fewer than 20 usable values or either comparison sample has fewer
-than two. Detailed checks are then skipped only for an exact match.
+## Copy checks
 
-With `full=True`, `diagnose` skips the cutoffs and reports all available
-details. The aggregate scores are the same either way.
+A generator that repeats its training rows can score very well on every
+distribution score. These checks compare how often synthetic rows copy training
+rows with how often held-out real rows do:
+
+```python
+report = ss.copies.evaluate(real, synthetic, schema, reference=reference)
+print(report.scores)
+print(report.details["copies"])
+```
+
+`reference` holds the generator's training rows, and `real` holds rows that the
+generator never saw. `diagnose` runs these checks whenever you pass a
+`reference`. `evaluate_samples` compares with each split's held-out rows, also
+when you give a `target`.
+
+| Score | Meaning |
+|---|---|
+| `copies.exact_excess` | Share of synthetic rows identical to a training row, minus the same share for held-out rows |
+| `copies.near_excess` | The same for near copies: rows at least as close to a training row as the closest 5% of held-out rows |
+
+Lower is better. A score is 0 when synthetic rows copy no more often than
+held-out rows. A generator that does not copy can still score slightly above 0
+by chance.
+
+The held-out rate matters because, with few distinct values, many fresh rows
+match a training row too. It also limits the score. For example, if 20% of
+held-out rows count as copies, even a table made only of copies can score at
+most 0.8. A score is undefined with fewer than two columns, or when every
+held-out row already counts as a copy.
+
+The distance between two rows is the average of the distances in each schema
+column:
+
+| Column values | Distance |
+|---|---|
+| Numbers | Absolute difference divided by the training range |
+| Categories | 0 if they match, 1 if they differ |
+| Missing in one row only | 1 |
+| Missing in both rows | 0 |
+
+The details also include a distance ratio: the median distance from synthetic
+rows to their closest training row, divided by the same median for held-out
+rows. A ratio well below 1 points to copying.
+
+By default, at most 2,000 synthetic and 2,000 held-out rows are scored, against
+every training row. To change this, call `ss.copies.evaluate` with `max_rows`.
+`diagnose` and `evaluate_samples` use the default.
+
+In cross-validation reports, an error of 0 counts as 100% lower than even a tiny
+one, so check the error difference or set a `negligible` limit.
+
+These checks find rows that were repeated or barely changed. A copy altered
+further than that can pass, and a low score does not show that data is private.
 
 ## Compare runs across seeds
 
@@ -116,17 +182,20 @@ ss.reporting.write_comparison_report(comparison, "comparison.pdf")
 ```
 
 The report shows the mean and sample standard deviation across runs for each
-available score and numeric diagnostic. Within each section, the plots where
-the series differ most, relative to that spread, come first. If every run has the
-same holdout value, the report draws it as a dashed line on the matching
-generated plot. Dotted lines mark the perfect value on signed gap
-and retention plots.
+available score and numeric diagnostic. Within each section, plots with the
+largest differences between series come first. For this order, each difference
+is measured relative to the variation across runs. If every run has the same
+holdout value, the report draws it as a dashed line on the matching generated
+plot. Dotted lines mark the perfect value on signed gap and retention plots.
 
-Set `skip_perfect=True` to leave out score and gap plots that are perfect in
-every run, along with other diagnostic plots that show the same value in every
-run. A plot of generated values is left out only if that value also matches the
-holdout. The end of the report lists what was left out or undefined, along with
-text and true/false fields.
+Set `skip_perfect=True` to leave out some plots:
+
+- score and gap plots that are perfect in every run;
+- other diagnostic plots that show the same value in every run. A plot of
+  generated values must also match the holdout to be left out.
+
+The end of the report lists what was left out or undefined. It also lists text
+and true/false fields.
 
 ## Evaluate across repeated splits
 
@@ -209,23 +278,34 @@ sample counts and rows that were not held out. It cannot tell which data or
 model produced a table, or whether held-out values were hidden from the model.
 Keep each run in a clearly named folder with a record of its settings.
 
-Training rows set the tail cutoffs and point masses. Seeds are averaged within
-each split. `summary` averages the splits within each repeat, then averages the
-repeats. `repeat_std` is the standard deviation of those repeat averages. It is
-not an uncertainty range for new data: splits reuse the same rows, so do not
-treat them as independent in a significance test.
+Each split's training rows set the tail cutoffs and point masses. Results are
+averaged in this order:
+
+1. Average the seeds within each split.
+2. Average the splits within each repeat.
+3. Average the repeats. This gives the results in `summary`.
+
+`repeat_std` is the standard deviation of the repeat averages. It is not an
+uncertainty range for new data. Splits reuse the same rows, so do not treat
+them as independent in a significance test.
 
 By default, each split is scored against its held-out rows. If you know the
-true process, for example in a simulation, pass a large sample from it as
-`target`: a table with `repeat`, `fold` and the schema columns, drawn
-independently of the models. If your samples are generated for particular inputs,
-include a `row` column that says which input each one is for. It's required for
-per-input scores. Leave it out when generating whole tables. For known inputs,
-draw the same number of target rows for each held-out input. Without `row`, the
-library can't check this. To see how the true process itself scores at the
-models' sample size, also include samples of that size in `samples`. Do not
-compare scores across different targets, because some scores are scaled or
-binned using the target table.
+true process, for example in a simulation, you can score against it instead.
+Pass a large sample from it as `target`: a table with `repeat`, `fold` and the
+schema columns, drawn independently of the models. Do not compare scores
+across different targets, because some scores are scaled or binned using the
+target table.
+
+The `row` column links a generated row to the input it was generated for:
+
+- **Rows generated for particular inputs:** include `row`, in both samples and
+  `target`. Per-input scores require it. In `target`, draw the same number of
+  rows for each held-out input. The library can only check this if `row` is
+  there.
+- **Whole generated tables:** leave `row` out.
+
+To see how the true process itself scores at the models' sample size, also add
+samples of that size from it to `samples`.
 
 ### 4. Write the report
 
@@ -241,27 +321,38 @@ also plots how each other model's overall scores differ from the baseline's on
 each split.
 
 The report starts with two summary tables, one for overall scores and one for
-detailed gaps. A model's **error** is its distance from the perfect value, such
-as 0 for a gap or 1 for a ratio. It is measured for each run, then averaged over
-runs, over the splits in each repeat or custom group, and over those repeats or
-groups. Each group counts equally, so a split in a smaller group carries more
-weight. Split wins count every split once.
-Each row shows:
+detailed gaps. They compare models by **error**: the distance from the perfect
+value, such as 0 for a gap or 1 for a ratio. A model's average error is
+calculated in steps:
+
+1. Measure the error of each run.
+2. In each split, average over the runs.
+3. In each repeat or custom group, average over its splits.
+4. Average over the repeats or groups.
+
+Each repeat or group counts equally in the last step, so a split in a smaller
+group carries more weight.
+
+Each table row compares the two models with the lowest and highest average
+error for that measure. It shows:
 
 - every series' average error;
-- how many splits each of the two compared models won;
+- how many splits each of the two compared models won, counting every split
+  once;
 - the difference between their average errors;
 - that difference as a percentage of the higher error.
 
-With more than two models, each row compares the models with the lowest and
-highest average error. Their difference tends to grow as you add models. The
-report orders rows and plots by the percentage. This order is not a significance
-test, and it does not show which difference matters most: a large percentage
-can come from a tiny difference, and measures have different units.
+The report orders rows and plots by the percentage, largest first. This order
+is not a significance test or a measure of importance: measures have different
+units.
 
-A split that none of the compared models can be scored on is left out of that
-row and plot, which show how many splits they use. A split that only some models
-cannot be scored on counts against those models.
+Some splits may have no score:
+
+- **None of the compared models has a score:** the split is left out of that
+  table row and plot. Both show how many splits they use.
+- **Only some of them have a score:** the split stays in. A model without a
+  score has no finite average, so it ranks as the worst. When it is compared
+  with a model that has a score, the other model wins the split.
 
 To mark differences too small to matter for your use, set a limit for each
 measure in its own units. Rows below their limit are listed last. There are no
@@ -304,9 +395,7 @@ ss.reporting.write_cross_validation_report(
 ```
 
 Each question gets its own summary tables and plots, and its first series is
-the baseline. Change only one thing within a question, so that a difference has
-one explanation. The more questions you ask, the more likely it is that one
-shows a large difference by chance.
+the baseline.
 
 ### Score individual inputs
 
@@ -475,7 +564,7 @@ summaries miss.
 The report shows total and usable row counts and flags absent groups. A group
 needs at least 20 observed numeric values in a table to contribute
 statistics from that table. Set `min_count` to change this. Missing category
-labels are excluded. There is no aggregate score, so check each group's results.
+labels are excluded. There is no aggregate score.
 
 ## Numeric grids
 
@@ -497,7 +586,7 @@ for name, sample in variants.items():
     print(name, report.details["grids"])
 ```
 
-Use the same scoring rules for each variant. To run just the grid checks,
+To run just the grid checks,
 call `ss.numeric_grid.evaluate(real, sample, schema, grids=declared)`.
 The report gives the off-grid fraction and mean distance to the nearest
 allowed value. Inference tries common increments from coarsest to finest
@@ -522,14 +611,16 @@ decoded_holdout = preprocessor.inverse_transform(encoded_holdout)
 - `robust` centers at the median and divides by the IQR adjusted to give a
   standard normal distribution unit variance. It uses the standard
   deviation when the IQR is zero.
-- `quantile` gives tied values the same empirical midrank. It interpolates
-  between those ranks, or between their normal scores by default. Set
-  `output_distribution="uniform"` to use the ranks directly. Values beyond
-  the fitted range map to the endpoints.
-- `quantile_rtdl` fits a smaller quantile grid with seeded Gaussian jitter
-  and standardizes the resulting normal scores. Jitter applies only while
-  fitting the grid, so equal inputs still get equal scores. Set `random_state` for
-  repeatable fitting or `noise=0` to disable jitter.
+- `quantile` maps values according to their rank in the training data, to a
+  normal distribution by default. Set `output_distribution="uniform"` to get
+  ranks between 0 and 1 instead. Tied values share their average rank
+  (midrank). Values between training values are interpolated, and values
+  beyond the fitted range map to the endpoints.
+- `quantile_rtdl` is a variant that fits on fewer quantile points and
+  standardizes the resulting normal scores. While fitting those points, it
+  adds a small amount of random noise (Gaussian jitter) to the values. No noise
+  is added when transforming, so equal inputs still get equal scores. Set
+  `random_state` for repeatable fitting, or `noise=0` to turn the noise off.
 - `power` fits a Yeo–Johnson exponent between 0 and 2, then standardizes.
 - `off` leaves the values as supplied.
 
@@ -552,11 +643,11 @@ decoded = pipeline.inverse_transform(encoded)
 bounded = ss.preprocessing.clip_bounds(decoded, {0: (0, None)})
 ```
 
+In this example, clipping declares that income cannot be negative. Bounds use
+column indices and the original units.
+
 Pass a `NumericStep` to configure a step, for example
-`NumericStep("quantile_rtdl", noise=0, random_state=42)`. In the example,
-clipping declares that income cannot be negative. Bounds use column indices
-and the original units. Apply them only when they describe a rule for the
-data. The decoded and clipped arrays are both available for scoring.
+`NumericStep("quantile_rtdl", noise=0, random_state=42)`.
 
 To learn bounds from the training table, add `ClipBoundsStep()` before numeric
 transforms in a table pipeline.
@@ -661,16 +752,28 @@ the spike and shape diagnostics use observed values. Their scores are undefined
 if either table has no observed values. Check
 `marginal.missing_rate_gap` for differences in how often values are missing.
 
-Numerical spread and association scores can penalize a synthetic table with
-fewer than two usable observations. A score is skipped instead if so few could
-easily occur by chance: a probability of at least 5% of seeing that many or
-fewer. This uses a binomial model with the real table's rate of usable rows and
-the number of synthetic rows. The details flag skipped scores.
+A numerical column or pair may have fewer than two usable synthetic
+observations, too few to compute its spread or association scores.
+`synthscore` then checks whether chance could explain the shortage. It assumes
+each synthetic row is usable at the same rate as in the real table, and finds
+the probability of getting that few usable rows or fewer.
+
+- If the probability is at least 5%, the affected score skips that column or
+  pair, and the details flag it.
+- Otherwise, the synthetic table is penalized wherever the real data allows the
+  score to be calculated:
+
+| Score | Penalty |
+|---|---|
+| Wasserstein distance and mean shift | Infinite |
+| Standard deviation, IQR and tail-range gaps | 1 |
+| Pairwise association | The synthetic association counts as 0 |
 
 ## Scope
 
 synthscore does not yet include sample-level quality (precision and recall),
-detection, downstream utility or privacy metrics.
+detection, downstream utility or privacy metrics. The copy checks are not a
+privacy test.
 
 ## Development
 

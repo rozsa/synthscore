@@ -74,7 +74,8 @@ def _score_split(
     }
     report = score_runs(
         real.reset_index(drop=True), positional, schema, reference=train, baseline=None,
-        target=target_kind, extra_scores=per_input_scores if per_input else None, **diagnose_options,
+        target=target_kind, extra_scores=per_input_scores if per_input else None,
+        _holdout=holdout.reset_index(drop=True), **diagnose_options,
     )
     generated = len(next(iter(next(iter(runs.values())).values())))
     sizes = dict(n_train=len(train), n_holdout=len(holdout), n_target=len(real), n_generated=generated)
@@ -139,7 +140,8 @@ def evaluate_samples(
     been held out, and every held-out row needs the same number of them. These
     checks cannot tell which data or model produced a table.
 
-    Training rows are the reference for tail cutoffs and point masses. All
+    Training rows are the reference for tail cutoffs and point masses. Copy
+    checks compare with the held-out rows, also when ``target`` is given. All
     diagnostic detail is computed by default. Other keyword arguments are passed
     to ``diagnose``.
 

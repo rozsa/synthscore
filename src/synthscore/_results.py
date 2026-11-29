@@ -5,9 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .metrics import joint, marginal, numeric_grid, per_input
+from .metrics import copies, joint, marginal, numeric_grid, per_input
 
-SCORES = marginal.SCORES | joint.SCORES | numeric_grid.SCORES | per_input.SCORES
+SCORES = marginal.SCORES | joint.SCORES | numeric_grid.SCORES | per_input.SCORES | copies.SCORES
 #: What generated tables can be compared against.
 TARGETS = {"holdout": "Observed holdout", "true_process": "True process sample"}
 
