@@ -27,8 +27,8 @@ The second step reads only the saved files:
 It needs ``synthscore[reporting]`` and writes in ``outputs``:
 
 * ``tabpfn-v2-v3-automatic.pdf``: v2 and v3 against the true-process sample;
-* ``tabpfn-v2-v3-automatic-holdout.pdf``: the same samples against the
-  held-out rows, as one would without a known process;
+* ``tabpfn-v2-v3-automatic-holdout.pdf``: v2 and v3 against held-out rows
+  only (no true-process reference), as one would without a known process;
 * ``tabpfn-v2-v3-automatic-settings.pdf``: one comparison per setting, each
   changing one thing, if the files for those settings exist.
 """
@@ -281,18 +281,28 @@ def report(args: argparse.Namespace) -> None:
     def load(names: list[str]) -> dict[str, pd.DataFrame]:
         return {name: read_table(folder / f"{FILES[name]}.csv.gz") for name in names}
 
-    def write(stem: str, samples: dict, target: pd.DataFrame | None, **options) -> None:
+    def write(
+        stem: str, samples: dict, target: pd.DataFrame | None, *,
+        references: list[str] | None = None, **options,
+    ) -> None:
+        # Only name references that are present; the holdout report omits the
+        # true process so it cannot be misread as "models beat truth."
+        refs = [name for name in (references or []) if name in samples]
         result = ss.evaluate_samples(data, samples, SCHEMA, splits=splits, target=target, per_input=True)
         ss.reporting.write_cross_validation_report(
-            result, args.output / f"{stem}.pdf", references=["True process"], title="TabPFN on payouts",
+            result, args.output / f"{stem}.pdf", references=refs, title="TabPFN on payouts",
             skip_perfect=True, preview_path=args.output / f"{stem}.png", **options,
         )
         result.summary.to_csv(args.output / f"{stem}-summary.csv", index=False)
         print(f"wrote {stem}.pdf", flush=True)
 
     versions = load(["TabPFN v2", "TabPFN v3", "True process"])
-    write("tabpfn-v2-v3-automatic", versions, truth, baseline="TabPFN v2")
-    write("tabpfn-v2-v3-automatic-holdout", versions, None, baseline="TabPFN v2")
+    write("tabpfn-v2-v3-automatic", versions, truth, baseline="TabPFN v2",
+          references=["True process"])
+    # Holdout protocol: models only. A true-process sample can look worse than a
+    # model against a small holdout by chance; that is not closer-to-truth evidence.
+    write("tabpfn-v2-v3-automatic-holdout", load(["TabPFN v2", "TabPFN v3"]), None,
+          baseline="TabPFN v2")
 
     available = {
         heading: names for heading, names in COMPARISONS.items()
@@ -301,7 +311,7 @@ def report(args: argparse.Namespace) -> None:
     if available:
         needed = list(dict.fromkeys(name for names in available.values() for name in names))
         write("tabpfn-v2-v3-automatic-settings", load([*needed, "True process"]), truth,
-              comparisons=available)
+              references=["True process"], comparisons=available)
 
 
 def main() -> None:

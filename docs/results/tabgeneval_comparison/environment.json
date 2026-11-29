@@ -1,0 +1,283 @@
+{
+  "seed": 1309,
+  "train_rows": 480,
+  "test_rows": 480,
+  "generated_rows": 240,
+  "python": "3.10.13",
+  "tabgen_eval_module_version": "0.1.0",
+  "numpy": "2.2.6",
+  "pandas": "2.3.3",
+  "registered_metrics": [
+    {
+      "name": "shape",
+      "group": "fidelity",
+      "category": "fidelity",
+      "computation": "shape",
+      "outputs": [
+        "shape"
+      ],
+      "primary": "shape",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Shape",
+      "enabled_by_default": true
+    },
+    {
+      "name": "trend",
+      "group": "fidelity",
+      "category": "fidelity",
+      "computation": "trend",
+      "outputs": [
+        "trend"
+      ],
+      "primary": "trend",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Trend",
+      "enabled_by_default": true
+    },
+    {
+      "name": "precision",
+      "group": "geometric_fidelity",
+      "category": "geometric_fidelity",
+      "computation": "prdc",
+      "outputs": [
+        "precision"
+      ],
+      "primary": "precision",
+      "required_roles": [
+        "test"
+      ],
+      "class": "PRDC",
+      "enabled_by_default": true
+    },
+    {
+      "name": "recall",
+      "group": "geometric_fidelity",
+      "category": "geometric_fidelity",
+      "computation": "prdc",
+      "outputs": [
+        "recall"
+      ],
+      "primary": "recall",
+      "required_roles": [
+        "test"
+      ],
+      "class": "PRDC",
+      "enabled_by_default": true
+    },
+    {
+      "name": "density",
+      "group": "geometric_fidelity",
+      "category": "geometric_fidelity",
+      "computation": "prdc",
+      "outputs": [
+        "density"
+      ],
+      "primary": "density",
+      "required_roles": [
+        "test"
+      ],
+      "class": "PRDC",
+      "enabled_by_default": true
+    },
+    {
+      "name": "coverage",
+      "group": "geometric_fidelity",
+      "category": "geometric_fidelity",
+      "computation": "prdc",
+      "outputs": [
+        "coverage"
+      ],
+      "primary": "coverage",
+      "required_roles": [
+        "test"
+      ],
+      "class": "PRDC",
+      "enabled_by_default": true
+    },
+    {
+      "name": "cond_shape",
+      "group": "conditional_fidelity",
+      "category": "conditional_fidelity",
+      "computation": "conditional_fidelity",
+      "outputs": [
+        "cond_shape_all",
+        "cond_shape_rare"
+      ],
+      "primary": "cond_shape_all",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Conditional",
+      "enabled_by_default": true
+    },
+    {
+      "name": "cond_trend",
+      "group": "conditional_fidelity",
+      "category": "conditional_fidelity",
+      "computation": "conditional_fidelity",
+      "outputs": [
+        "cond_trend_all",
+        "cond_trend_rare"
+      ],
+      "primary": "cond_trend_all",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Conditional",
+      "enabled_by_default": true
+    },
+    {
+      "name": "recovery",
+      "group": "conditional_fidelity",
+      "category": "conditional_fidelity",
+      "computation": "conditional_fidelity",
+      "outputs": [
+        "recovery_all",
+        "recovery_rare"
+      ],
+      "primary": "recovery_all",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Conditional",
+      "enabled_by_default": true
+    },
+    {
+      "name": "concentration",
+      "group": "concentration",
+      "category": "concentration",
+      "computation": "concentration",
+      "outputs": [
+        "mean_radii_1e-3",
+        "mean_q05",
+        "upper_q05",
+        "mean_q25",
+        "upper_q25"
+      ],
+      "primary": "mean_radii_1e-3",
+      "required_roles": [
+        "test"
+      ],
+      "class": "Concentration",
+      "enabled_by_default": true
+    },
+    {
+      "name": "linear_c2st",
+      "group": "detection",
+      "category": "detection",
+      "computation": "linear_c2st",
+      "outputs": [
+        "auc"
+      ],
+      "primary": "auc",
+      "required_roles": [
+        "test"
+      ],
+      "class": "LinearC2ST",
+      "enabled_by_default": true
+    },
+    {
+      "name": "nonlinear_c2st",
+      "group": "detection",
+      "category": "detection",
+      "computation": "nonlinear_c2st",
+      "outputs": [
+        "auc"
+      ],
+      "primary": "auc",
+      "required_roles": [
+        "test"
+      ],
+      "class": "NonLinearC2ST",
+      "enabled_by_default": true
+    },
+    {
+      "name": "dcr_ratio",
+      "group": "memorization",
+      "category": "memorization",
+      "computation": "dcr",
+      "outputs": [
+        "median",
+        "q05",
+        "q10",
+        "q25",
+        "q50",
+        "q75",
+        "q90",
+        "q95",
+        "q99",
+        "holdout_q05",
+        "holdout_q10",
+        "holdout_q25",
+        "holdout_q50",
+        "holdout_q75",
+        "holdout_q90",
+        "holdout_q95",
+        "holdout_q99",
+        "ratio"
+      ],
+      "primary": "ratio",
+      "required_roles": [
+        "generated",
+        "test",
+        "train"
+      ],
+      "class": "DCR",
+      "enabled_by_default": true
+    },
+    {
+      "name": "near_match_rate",
+      "group": "memorization",
+      "category": "memorization",
+      "computation": "near_match_rate",
+      "outputs": [
+        "rate"
+      ],
+      "primary": "rate",
+      "required_roles": [
+        "generated",
+        "train"
+      ],
+      "class": "NearMatchRate",
+      "enabled_by_default": true
+    },
+    {
+      "name": "replication_ratio",
+      "group": "memorization",
+      "category": "memorization",
+      "computation": "replication_ratio",
+      "outputs": [
+        "rate"
+      ],
+      "primary": "rate",
+      "required_roles": [
+        "generated",
+        "train"
+      ],
+      "class": "ReplicationRatio",
+      "enabled_by_default": true
+    },
+    {
+      "name": "mle",
+      "group": "utility",
+      "category": "utility",
+      "computation": "mle",
+      "outputs": [
+        "score",
+        "ratio",
+        "prediction_agreement",
+        "prediction_mse"
+      ],
+      "primary": "score",
+      "required_roles": [
+        "test"
+      ],
+      "class": "MLE",
+      "enabled_by_default": true
+    }
+  ]
+}

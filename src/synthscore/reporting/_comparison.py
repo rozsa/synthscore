@@ -19,6 +19,7 @@ from ._shared import (
     INK,
     ROW_KEYS,
     SPECIAL_DETAIL_TABLES,
+    SPIKE_ROLE_FIELDS,
     Chart,
     Field,
     Line,
@@ -66,7 +67,11 @@ def _holdout_references(rows: pd.DataFrame, table: str, names: set[str]) -> dict
 
 
 def _omit_reason(
-    rows: pd.DataFrame, field: str, spec: Field, reference: float | None, names: set[str],
+    rows: pd.DataFrame,
+    field: str,
+    spec: Field,
+    reference: float | None,
+    names: set[str],
     target: str,
 ) -> str | None:
     """Say why a diagnostic plot adds nothing, or return None to keep it."""
@@ -95,10 +100,15 @@ def _score_charts(report: ComparisonReport, notes: list[str], skip_perfect: bool
             notes.append(f"Overall scores / {title}: perfect in every run.")
             continue
         note = score_note(name)
-        charts.append(Chart(
-            score_title(name, score.better), note, rows.set_index("generator"),
-            min_span=score_span(name), highest=score.bounds[1],
-        ))
+        charts.append(
+            Chart(
+                score_title(name, score.better),
+                note,
+                rows.set_index("generator"),
+                min_span=score_span(name),
+                highest=score.bounds[1],
+            )
+        )
     return charts
 
 
@@ -119,7 +129,11 @@ def _run_summary(rows: pd.DataFrame, field: str) -> pd.DataFrame:
 
 
 def _detail_chart(
-    title: str, note: str, summary: pd.DataFrame, spec: Field, holdout: Line | None,
+    title: str,
+    note: str,
+    summary: pd.DataFrame,
+    spec: Field,
+    holdout: Line | None,
     min_span: float,
 ) -> Chart:
     """Choose the note and reference line. A holdout line wins over an ideal."""
@@ -130,8 +144,13 @@ def _detail_chart(
 
 
 def _detail_charts(
-    name: str, table: pd.DataFrame, names: set[str], notes: list[str], skip_perfect: bool,
-    target: str, spreads: dict,
+    name: str,
+    table: pd.DataFrame,
+    names: set[str],
+    notes: list[str],
+    skip_perfect: bool,
+    target: str,
+    spreads: dict,
 ) -> list[Chart]:
     charts = []
     if name in SPECIAL_DETAIL_TABLES:
@@ -160,6 +179,8 @@ def _detail_charts(
             if field in merged:
                 continue
             title = field_title(name, field, target)
+            # Keep the atom on spike role plots so frequency/retention/leakage stay linked.
+            shown = f"{title} · {context}" if name == "spikes" and field in SPIKE_ROLE_FIELDS else title
             path = f"{label(name)} / {context} / {title}"
             if is_bool_dtype(rows[field]) or not is_numeric_dtype(rows[field]):
                 for generator, values in rows.groupby("_generator", sort=False)[field]:
@@ -171,15 +192,24 @@ def _detail_charts(
                 notes.append(f"{path} · {reason}")
                 continue
             holdout = None if reference is None else Line(holdout_label, reference, measured=True)
-            charts.append(_detail_chart(
-                title, field_note(context, field, spec), _run_summary(rows, field), spec, holdout,
-                gap_span(name, field, key[0] if isinstance(key, tuple) else key, spreads),
-            ))
+            charts.append(
+                _detail_chart(
+                    shown,
+                    field_note(context, field, spec, table=name),
+                    _run_summary(rows, field),
+                    spec,
+                    holdout,
+                    gap_span(name, field, key[0] if isinstance(key, tuple) else key, spreads),
+                )
+            )
     return charts
 
 
 def _sections(
-    report: ComparisonReport, notes: list[str], *, skip_perfect: bool,
+    report: ComparisonReport,
+    notes: list[str],
+    *,
+    skip_perfect: bool,
 ) -> Iterator[tuple[str, list[Chart]]]:
     yield "Overall scores", _score_charts(report, notes, skip_perfect)
     if report.coverage_paired is not None and not report.coverage_paired.empty:
@@ -205,14 +235,27 @@ def _sections(
             special_detail_notes(name, table, notes)
             continue
         if name == "strong_summary" and table["n_strong"].eq(0).all():
-            reason = "No column pairs to evaluate." if table["n_pairs"].eq(0).all() else (
-                "No column pairs meet the strong-association thresholds."
+            reason = (
+                "No column pairs to evaluate."
+                if table["n_pairs"].eq(0).all()
+                else ("No column pairs meet the strong-association thresholds.")
             )
             notes.append(f"Strong Pairs · {reason}")
             continue
-        yield label(name), _detail_charts(
-            name, table, set(report.reports), notes, skip_perfect, report.target,
-            column_spreads(tables.get("numerical", [])),
+        heading = {
+            "spikes": "Spike atoms: frequency, retention, near-spike, and leakage",
+        }.get(name, label(name))
+        yield (
+            heading,
+            _detail_charts(
+                name,
+                table,
+                set(report.reports),
+                notes,
+                skip_perfect,
+                report.target,
+                column_spreads(tables.get("numerical", [])),
+            ),
         )
 
 
@@ -223,17 +266,24 @@ def _plot(ax, chart: Chart, names: list[str]) -> None:
     for x, (mean, sd) in enumerate(values.itertuples(index=False, name=None)):
         if not np.isfinite(mean):
             text = "Unavailable" if pd.isna(mean) else f"{mean:g}"
-            ax.text(x, .35, text, ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
+            ax.text(x, 0.35, text, ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
             continue
         spread = sd if pd.notna(sd) else 0
         extent += [mean - spread, mean + spread]
         ax.errorbar(x, mean, yerr=spread, fmt="D", ms=4, capsize=4, color=COLORS[x % len(COLORS)])
         text = f"{mean:.3g} ± {sd:.2g}" if pd.notna(sd) else f"{mean:.3g}"
-        ax.annotate(text, (x, mean + spread), xytext=(0, 6), textcoords="offset points",
-                    ha="center", fontsize=8, color=INK,
-                    bbox={"facecolor": "white", "edgecolor": "none", "pad": .6})
+        ax.annotate(
+            text,
+            (x, mean + spread),
+            xytext=(0, 6),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+            color=INK,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6},
+        )
     ax.set_xticks(range(len(names)), ["\n".join(wrap(name, 14)) for name in names])
-    ax.set_xlim(-.55, len(names) - .45)
+    ax.set_xlim(-0.55, len(names) - 0.45)
     set_y_scale(ax, extent, chart.scale, min_span=chart.min_span, highest=chart.highest)
 
 
@@ -270,9 +320,13 @@ def write_comparison_report(
     with pdf_pages(destination, metadata={"Title": title}) as pdf:
         tables = pooled_tables([report], names, report.target_label)
         write_distribution_pages(
-            pdf, title,
-            f"Distributions of each column, with all runs pooled. Black: {report.target_label.lower()}.",
-            tables, {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}, width,
+            pdf,
+            title,
+            "Distributions of each column",
+            f"All runs pooled. Black: {report.target_label.lower()}.",
+            tables,
+            {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)},
+            width,
         )
         for section, charts in _sections(report, notes, skip_perfect=skip_perfect):
             available = []
@@ -283,11 +337,14 @@ def write_comparison_report(
                     note = chart.note.replace("\n", ". ") or "No defined values"
                     notes.append(f"{section} / {chart.title}: not available ({note})")
             write_grid_pages(
-                pdf, title,
-                f"{section}. Diamond: average of the runs. Bar: standard deviation across runs.\n"
+                pdf,
+                title,
+                section,
+                "Diamond: average of the runs. Bar: standard deviation across runs.\n"
                 "Plots where the series differ most come first.",
                 rank_charts(available, partial(_statistics, names=names)),
-                lambda ax, chart: _plot(ax, chart, names), width,
+                lambda ax, chart: _plot(ax, chart, names),
+                width,
             )
-        write_note_pages(pdf, notes)
+        write_note_pages(pdf, notes, report=title)
     return destination

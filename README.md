@@ -375,11 +375,11 @@ comparison report does, with all splits and runs pooled. Scores are still
 computed split by split.
 
 In the score and gap plots, each small dot is one split, averaged over seeds, and
-the diamond is the average. Detailed gap dots keep their sign, so runs that miss in opposite
-directions can average to zero there, while the summary tables still count both
-errors. Each type of measure has a minimum y-axis range, so that tiny values do
-not fill the plot. Set `skip_perfect=True` to leave out plots that are perfect
-in every split.
+a short horizontal mark is the average. Detailed gap dots keep their sign, so runs
+that miss in opposite directions can average to zero there, while the summary
+tables still count both errors. Each type of measure has a minimum y-axis range,
+so that tiny values do not fill the plot. Set `skip_perfect=True` to leave out
+plots that are perfect in every split.
 
 ### Compare settings
 
@@ -476,7 +476,7 @@ This helps when most columns are unrelated, because an average over all pairs
 can hide large errors in the few strong ones.
 `details["strong_summary"]` reports how many pairs qualified.
 
-See [how synthscore differs from SDMetrics](docs/comparison_with_sdmetrics.md).
+See the comparisons with [SDMetrics](docs/comparison_with_sdmetrics.md) and [TabGenEval](docs/comparison_with_tabgeneval.md).
 
 ## Point-mass diagnostics
 
@@ -821,8 +821,7 @@ their original definitions.
 Set `pair_tvd_resamples=199` for descriptive bootstrap ranges. Sparse references
 can understate sampling noise. Set `pair_permutations=999, exchangeable=True`
 only when the evaluation rows are exchangeable conditional on an independent
-reference. These p-values are unadjusted. See the [diagnostic API and
-assumptions](docs/revision6_metric_update.md).
+reference. These p-values are unadjusted.
 
 ## Development
 

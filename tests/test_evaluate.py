@@ -287,7 +287,7 @@ def test_each_comparison_gets_its_own_summary_with_only_its_series(tmp_path):
     assert not any("second version" in page for page in first)
     assert not any("setting on" in page for page in second)
     assert all("(reference)" in page for page in summaries)
-    assert any("Which model?: Overall scores" in page for page in pages)
+    assert any("Which model?: overall scores" in page for page in pages)
 
 
 @pytest.mark.parametrize(("options", "message"), [

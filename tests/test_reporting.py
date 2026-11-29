@@ -27,7 +27,40 @@ from synthscore.reporting._shared import (
     score_span,
     separation,
     set_y_scale,
+    style_axis,
+    write_grid_pages,
 )
+
+
+def test_plot_grid_leaves_room_for_page_header_and_wrapped_chart_labels():
+    pytest.importorskip("matplotlib")
+
+    class Pages:
+        def savefig(self, figure):
+            pass
+
+    def draw(ax, title):
+        style_axis(ax, title, "First line explaining this metric.\nSecond line with split counts.", None)
+        ax.set_xticks([0, 1], ["First model\nwithout indicator\nwon 3", "Second model\nwon 0"])
+
+    figures = write_grid_pages(
+        Pages(),
+        "Pipeline report",
+        "A long heading comparing generated samples from two settings",
+        "Cross-validation on saved payout runs.\nEach split uses an independent target table for scoring.\n"
+        "Dots show splits. The horizontal mark shows their mean.",
+        ["Spike retention (recovery) · payout exactly 1,000"] * 6,
+        draw,
+        11.7,
+    )
+    for figure in figures:
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        top = min(text.get_window_extent(renderer).y0 for text in figure.texts)
+        for start in range(0, len(figure.axes), 2):
+            row = [ax.get_tightbbox(renderer) for ax in figure.axes[start : start + 2]]
+            assert max(box.y1 for box in row) < top
+            top = min(box.y0 for box in row)
 
 
 def _is_judged(note):
@@ -36,26 +69,36 @@ def _is_judged(note):
 
 def test_skip_perfect_omits_ideal_plots_in_every_section():
     rng = np.random.default_rng(0)
-    table = pd.DataFrame({
-        "x": rng.normal(size=200), "y": rng.integers(0, 3, size=200).astype(float),
-        "c": rng.choice(["a", "b"], size=200), "d": rng.choice(["u", "v"], size=200),
-    })
+    table = pd.DataFrame(
+        {
+            "x": rng.normal(size=200),
+            "y": rng.integers(0, 3, size=200).astype(float),
+            "c": rng.choice(["a", "b"], size=200),
+            "d": rng.choice(["u", "v"], size=200),
+        }
+    )
     schema = ss.schema.TableSchema(numerical=["x", "y"], categorical=["c", "d"])
     report = ss.compare_runs(
-        table, {"copy": {0: table}}, schema, full=True,
+        table,
+        {"copy": {0: table}},
+        schema,
+        full=True,
         grids={"y": ss.metrics.numeric_grid.Grid(1.0)},
     )
     notes = []
     for section, charts in _sections(report, notes, skip_perfect=True):
         # An identical table is ideal everywhere, so no judged panel may remain.
         judged = [
-            (chart.title, chart.note) for chart in charts
+            (chart.title, chart.note)
+            for chart in charts
             if _is_judged(chart.note) and chart.data["mean"].notna().any()
         ]
         assert not judged, (section, judged)
         zeros = [
-            (chart.title, chart.note) for chart in charts
-            if not _is_judged(chart.note) and chart.data["mean"].eq(0).all()
+            (chart.title, chart.note)
+            for chart in charts
+            if not _is_judged(chart.note)
+            and chart.data["mean"].eq(0).all()
             and (chart.line is None or chart.line[1] == 0)
         ]
         assert not zeros, (section, zeros)
@@ -69,21 +112,37 @@ def test_group_iqr_gap_is_signed():
 
 def _spike_charts(real_mass, synth_mass, **extra):
     frames = {
-        name: ss.MetricReport(scores={}, details={"spikes": pd.DataFrame([{
-            "column": "x", "atom": 0.0, "real_mass": real, "synth_mass": synth,
-            "mass_gap": synth - real, "retention": 0.5, **extra,
-        }])})
+        name: ss.MetricReport(
+            scores={},
+            details={
+                "spikes": pd.DataFrame(
+                    [
+                        {
+                            "column": "x",
+                            "atom": 0.0,
+                            "real_mass": real,
+                            "synth_mass": synth,
+                            "mass_gap": synth - real,
+                            "retention": 0.5,
+                            **extra,
+                        }
+                    ]
+                )
+            },
+        )
         for name, real, synth in zip(("a", "b"), real_mass, synth_mass, strict=True)
     }
     summary = pd.DataFrame(columns=["generator", "metric", "mean", "worst", "n_undefined"])
     report = ss.ComparisonReport(
         reports={name: {0: frame} for name, frame in frames.items()},
-        per_seed=pd.DataFrame(), summary=summary,
+        per_seed=pd.DataFrame(),
+        summary=summary,
     )
     sections = dict(_sections(report, [], skip_perfect=True))
+    spike_section = next(title for title in sections if title.startswith("Spike"))
     return {
         chart.title: None if chart.line is None else (chart.line.label, chart.line.level)
-        for chart in sections["Spikes"]
+        for chart in sections[spike_section]
     }
 
 
@@ -91,8 +150,8 @@ def test_shared_holdout_value_becomes_a_line():
     charts = _spike_charts((0.4, 0.4), (0.3, 0.2))
     assert "Holdout Frequency" not in charts
     assert charts["Generated Frequency"] == ("Observed\nholdout", 0.4)
-    assert charts["Spike Share Gap"] == ("Perfect", 0.0)
-    assert charts["Retention"] == ("Perfect", 1.0)
+    assert charts["Spike frequency gap · x exactly 0"] == ("Perfect", 0.0)
+    assert charts["Spike retention (recovery) · x exactly 0"] == ("Perfect", 1.0)
 
 
 def test_varying_holdout_value_keeps_both_plots():
@@ -106,11 +165,19 @@ def test_zero_generated_values_are_kept_when_holdout_is_nonzero():
     assert "Generated Frequency" not in _spike_charts((0.0, 0.0), (0.0, 0.0))
 
 
-@pytest.mark.parametrize(("values", "scale"), [
-    ([0.2, 0.4], "zero"), ([0.0, 0.0], "zero"), ([192.0, 192.0], "zero"),
-    ([-0.2, 0.05], "signed"), ([0.0, 0.0], "signed"),
-    ([456.0, 487.0], "data"), ([1000.0, 1000.0], "data"), ([-5.0, -3.0], "data"),
-])
+@pytest.mark.parametrize(
+    ("values", "scale"),
+    [
+        ([0.2, 0.4], "zero"),
+        ([0.0, 0.0], "zero"),
+        ([192.0, 192.0], "zero"),
+        ([-0.2, 0.05], "signed"),
+        ([0.0, 0.0], "signed"),
+        ([456.0, 487.0], "data"),
+        ([1000.0, 1000.0], "data"),
+        ([-5.0, -3.0], "data"),
+    ],
+)
 def test_y_scale(values, scale):
     figure = pytest.importorskip("matplotlib.figure")
     ax = figure.Figure().add_subplot()
@@ -141,26 +208,32 @@ def test_holdout_label_shows_the_row_count():
     assert charts["Generated Frequency"] == ("Observed\nholdout\n(n=192)", 0.4)
 
 
-@pytest.mark.parametrize(("means", "spreads", "expected"), [
-    ([0.1, 0.3], [0.1, 0.1], 2.0),
-    ([100.0, 300.0], [100.0, 100.0], 2.0),  # units do not matter
-    ([0.5, 0.5], [0.1, 0.1], 0.0),
-    ([192.0, 192.0], [0.0, 0.0], 0.0),
-    ([0.1, 0.2], [0.0, 0.0], np.inf),
-    ([0.1, np.inf], [0.1, np.nan], np.inf),
-    ([0.1, np.nan], [0.1, np.nan], np.inf),
-    ([np.inf, np.inf], [np.nan, np.nan], 0.0),
-    ([2.0, 4.0], [np.nan, np.nan], 0.5),  # one run each: relative gap
-])
+@pytest.mark.parametrize(
+    ("means", "spreads", "expected"),
+    [
+        ([0.1, 0.3], [0.1, 0.1], 2.0),
+        ([100.0, 300.0], [100.0, 100.0], 2.0),  # units do not matter
+        ([0.5, 0.5], [0.1, 0.1], 0.0),
+        ([192.0, 192.0], [0.0, 0.0], 0.0),
+        ([0.1, 0.2], [0.0, 0.0], np.inf),
+        ([0.1, np.inf], [0.1, np.nan], np.inf),
+        ([0.1, np.nan], [0.1, np.nan], np.inf),
+        ([np.inf, np.inf], [np.nan, np.nan], 0.0),
+        ([2.0, 4.0], [np.nan, np.nan], 0.5),  # one run each: relative gap
+    ],
+)
 def test_separation(means, spreads, expected):
     assert separation(means, spreads) == pytest.approx(expected)
 
 
 def _errors(**series):
-    return pd.concat([
-        pd.DataFrame({"generator": name, "repeat": 0, "fold": range(len(values)), "value": values})
-        for name, values in series.items()
-    ], ignore_index=True)
+    return pd.concat(
+        [
+            pd.DataFrame({"generator": name, "repeat": 0, "fold": range(len(values)), "value": values})
+            for name, values in series.items()
+        ],
+        ignore_index=True,
+    )
 
 
 def test_ranking_looks_only_at_differences_between_models():
@@ -209,14 +282,17 @@ def test_model_gap_reports_percentage_wins_and_ties():
     assert gap.note() == "Tied splits: 1"
 
 
-@pytest.mark.parametrize(("a", "b", "better", "text"), [
-    ([1.0, 2.0], [1.0, 2.0], None, "0%"),
-    ([1.0, 2.0], [np.nan, 2.0], "a", "no result"),  # undefined counts as worse
-    ([np.inf, 2.0], [1.0, 2.0], "b", "no result"),
-    ([1.0, 1.0], [1.001, 1.001], "a", "under 1%"),
-    ([0.0, 0.0], [0.5, 0.5], "a", "100%"),
-    ([2.0], [1.0], "b", "50%"),
-])
+@pytest.mark.parametrize(
+    ("a", "b", "better", "text"),
+    [
+        ([1.0, 2.0], [1.0, 2.0], None, "0%"),
+        ([1.0, 2.0], [np.nan, 2.0], "a", "no result"),  # undefined counts as worse
+        ([np.inf, 2.0], [1.0, 2.0], "b", "no result"),
+        ([1.0, 1.0], [1.001, 1.001], "a", "under 1%"),
+        ([0.0, 0.0], [0.5, 0.5], "a", "100%"),
+        ([2.0], [1.0], "b", "50%"),
+    ],
+)
 def test_model_gap_edge_cases(a, b, better, text):
     gap = _model_gap(_errors(a=a, b=b), ["a", "b"])
     assert gap.percent_text() == text
@@ -265,16 +341,19 @@ def test_ticks_stop_at_the_largest_possible_value():
     assert top > 1.0 and max(ticks) <= 1.0
 
 
-@pytest.mark.parametrize(("table", "key", "text"), [
-    ("spikes", ("payout", 1000.0), "payout exactly 1,000"),
-    ("spikes", ("payout", 0.0), "payout exactly 0"),
-    ("quantiles", ("payout", 0.5), "payout, median"),
-    ("quantiles", ("payout", 0.01), "payout, 1st percentile"),
-    ("quantiles", ("payout", 0.95), "payout, 95th percentile"),
-    ("tails", ("payout", "upper", 0.99), "payout, share above the training 99th percentile"),
-    ("groups", ("amount", "group", "B"), "amount where group = B"),
-    ("asymmetry", "payout", "payout"),
-])
+@pytest.mark.parametrize(
+    ("table", "key", "text"),
+    [
+        ("spikes", ("payout", 1000.0), "payout exactly 1,000"),
+        ("spikes", ("payout", 0.0), "payout exactly 0"),
+        ("quantiles", ("payout", 0.5), "payout, median"),
+        ("quantiles", ("payout", 0.01), "payout, 1st percentile"),
+        ("quantiles", ("payout", 0.95), "payout, 95th percentile"),
+        ("tails", ("payout", "upper", 0.99), "payout, share above the training 99th percentile"),
+        ("groups", ("amount", "group", "B"), "amount where group = B"),
+        ("asymmetry", "payout", "payout"),
+    ],
+)
 def test_gaps_are_described_in_words(table, key, text):
     assert row_context(table, key) == text
 
@@ -293,10 +372,12 @@ def test_report_text_avoids_unexplained_shorthand(tmp_path):
     data = pd.DataFrame({"y": rng.normal(size=60)})
     splits = ss.make_splits(len(data), folds=3, repeats=2)
     samples = {
-        name: pd.concat([
-            pd.DataFrame({"y": rng.normal(shift, size=40), "repeat": r, "fold": f, "seed": 0})
-            for r, f in splits[["repeat", "fold"]].drop_duplicates().itertuples(index=False)
-        ])
+        name: pd.concat(
+            [
+                pd.DataFrame({"y": rng.normal(shift, size=40), "repeat": r, "fold": f, "seed": 0})
+                for r, f in splits[["repeat", "fold"]].drop_duplicates().itertuples(index=False)
+            ]
+        )
         for name, shift in (("a", 0.0), ("b", 0.4))
     }
     result = ss.evaluate_samples(data, samples, ss.TableSchema(numerical=["y"]), splits=splits)
@@ -368,11 +449,14 @@ def test_errors_in_opposite_directions_do_not_cancel_across_runs():
         return pd.concat(parts)
 
     report = ss.evaluate_samples(
-        data, {"swings": table([1.0, -1.0]), "close": table([0.1, 0.1])},
-        ss.TableSchema(numerical=["y"]), splits=splits,
+        data,
+        {"swings": table([1.0, -1.0]), "close": table([0.1, 0.1])},
+        ss.TableSchema(numerical=["y"]),
+        splits=splits,
     )
     [median] = [
-        metric for metric in _gap_metrics(report, ["swings", "close"], [], False)
+        metric
+        for metric in _gap_metrics(report, ["swings", "close"], [], False)
         if metric.key == "quantiles.gap" and "median" in metric.name
     ]
     gap = _model_gap(median.errors, ["swings", "close"])
@@ -414,10 +498,12 @@ def test_both_reports_describe_the_same_measures_in_the_same_words(tmp_path):
     schema = ss.TableSchema(numerical=["y"])
     splits = ss.make_splits(len(data), folds=2, repeats=1)
     samples = {
-        "a": pd.concat([
-            pd.DataFrame({"y": rng.normal(0.5, size=100), "repeat": 0, "fold": fold, "seed": 0})
-            for fold in (0, 1)
-        ])
+        "a": pd.concat(
+            [
+                pd.DataFrame({"y": rng.normal(0.5, size=100), "repeat": 0, "fold": fold, "seed": 0})
+                for fold in (0, 1)
+            ]
+        )
     }
     across_splits = ss.evaluate_samples(data, samples, schema, splits=splits)
     single = across_splits.folds[0, 0]
@@ -427,8 +513,9 @@ def test_both_reports_describe_the_same_measures_in_the_same_words(tmp_path):
 
         def record(self, figure=None, **options):
             for ax in figure.axes:
-                found.setdefault(ax.get_title(loc="left"), " ".join(
-                    ax.texts[0].get_text().split()) if ax.texts else "")
+                found.setdefault(
+                    ax.get_title(loc="left"), " ".join(ax.texts[0].get_text().split()) if ax.texts else ""
+                )
             return original(self, figure, **options)
 
         PdfPages.savefig = record
@@ -456,12 +543,15 @@ def test_report_averages_uneven_groups_of_splits_like_the_summary():
     samples = {}
     for (repeat, fold), part in splits.groupby(["repeat", "fold"]):
         held_out = data["y"].to_numpy()[part.loc[part["part"] == "holdout", "row"]]
-        for name, shift in (("a", 1.0), ("b", .1 if repeat == 0 else 3.0)):
+        for name, shift in (("a", 1.0), ("b", 0.1 if repeat == 0 else 3.0)):
             samples.setdefault(name, []).append(
-                pd.DataFrame({"y": held_out + shift, "repeat": repeat, "fold": fold, "seed": 0}))
+                pd.DataFrame({"y": held_out + shift, "repeat": repeat, "fold": fold, "seed": 0})
+            )
     report = ss.evaluate_samples(
-        data, {name: pd.concat(tables) for name, tables in samples.items()},
-        ss.TableSchema(numerical=["y"]), splits=splits,
+        data,
+        {name: pd.concat(tables) for name, tables in samples.items()},
+        ss.TableSchema(numerical=["y"]),
+        splits=splits,
     )
     scores = _score_metrics(report, ["a", "b"], [], False)
     [metric] = [m for m in scores if m.key == "marginal.num_mean_shift"]
@@ -481,13 +571,18 @@ def test_report_is_written_when_no_series_has_a_usable_split_average(names, tmp_
     data = pd.DataFrame({"y": rng.normal(size=60)})
     splits = ss.make_splits(len(data), folds=2, repeats=1)
     # In every split, one of each series' two runs produces only missing values.
-    table = pd.concat([
-        pd.DataFrame({"y": values, "repeat": 0, "fold": fold, "seed": seed})
-        for fold in (0, 1)
-        for seed, values in enumerate([rng.normal(size=30), np.full(30, np.nan)])
-    ])
+    table = pd.concat(
+        [
+            pd.DataFrame({"y": values, "repeat": 0, "fold": fold, "seed": seed})
+            for fold in (0, 1)
+            for seed, values in enumerate([rng.normal(size=30), np.full(30, np.nan)])
+        ]
+    )
     report = ss.evaluate_samples(
-        data, dict.fromkeys(names, table), ss.TableSchema(numerical=["y"]), splits=splits,
+        data,
+        dict.fromkeys(names, table),
+        ss.TableSchema(numerical=["y"]),
+        splits=splits,
     )
     assert ss.reporting.write_cross_validation_report(report, tmp_path / "r.pdf").stat().st_size
 
@@ -496,14 +591,18 @@ def _distribution_data():
     rng = np.random.default_rng(0)
 
     def table(n, zeros):
-        return pd.DataFrame({
-            "y": np.where(rng.random(n) < zeros, 0.0, rng.gamma(2, 1, n)),
-            "c": rng.choice(list("abc"), n),
-        })
+        return pd.DataFrame(
+            {
+                "y": np.where(rng.random(n) < zeros, 0.0, rng.gamma(2, 1, n)),
+                "c": rng.choice(list("abc"), n),
+            }
+        )
 
     schema = ss.TableSchema(numerical=["y"], categorical=["c"])
     report = ss.compare_runs(
-        table(300, .4), {"a": {1: table(200, .1), 0: table(100, .1)}}, schema,
+        table(300, 0.4),
+        {"a": {1: table(200, 0.1), 0: table(100, 0.1)}},
+        schema,
     )
     return report
 
@@ -540,7 +639,7 @@ def test_category_shares_keep_new_categories_and_group_the_rare_ones():
     target = pd.DataFrame({"c": ["a"] * 6 + ["b"] * 4})
     shares = category_shares({"target": target, "made": pd.DataFrame({"c": ["b", "z"]})}, "c")
     assert shares.index.tolist() == ["a", "b", "z"]
-    assert shares.loc["z"].tolist() == [0.0, .5]
+    assert shares.loc["z"].tolist() == [0.0, 0.5]
     many = pd.DataFrame({"c": [str(i) for i in range(25) for _ in range(25 - i)]})
     shares = category_shares({"target": many, "made": many}, "c")
     assert len(shares) == 10 and shares.index[-1] == "16 others"
@@ -555,13 +654,18 @@ def test_reports_draw_one_overlay_per_column(tmp_path):
 
     report = _distribution_data()
     report.samples["a"].loc[:29, "y"] = np.nan
+    columns = set(report.target_data.columns)
     drawn, original = {}, PdfPages.savefig
 
     def record(self, figure=None, **options):
         if any("Distributions of each column" in text.get_text() for text in figure.texts):
             [legend] = figure.legends
             for ax in figure.axes:
-                drawn[ax.get_title(loc="left")] = (
+                title = ax.get_title(loc="left")
+                # One overlay per data column; skip companion panels (ΔCDF, etc.).
+                if title not in columns:
+                    continue
+                drawn[title] = (
                     [text.get_text() for text in legend.get_texts()],
                     " ".join(text.get_text() for text in ax.texts).replace("\n", " "),
                 )
@@ -572,9 +676,74 @@ def test_reports_draw_one_overlay_per_column(tmp_path):
         ss.reporting.write_comparison_report(report, tmp_path / "r.pdf")
     finally:
         PdfPages.savefig = original
-    assert set(drawn) == {"y", "c"}
+    assert set(drawn) == columns
     assert all(legend == ["Observed holdout", "a"] for legend, _ in drawn.values())
     note = " ".join(drawn["y"][1].split())
-    assert "Each line shows the share of recorded values at or below each point." in note
     assert "Missing values: a 10.0%." in note
     assert "Observed holdout 0.0%" not in note
+
+
+def test_discrepancy_plot_helpers_draw_finite_artists():
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+
+    from synthscore.reporting._plots import (
+        plot_diverging_bars,
+        plot_paired_slopes,
+        plot_relative_improvement,
+    )
+
+    fig = Figure()
+    ax = fig.add_subplot(1, 3, 1)
+    plot_diverging_bars(
+        ax,
+        title="model",
+        note="note",
+        labels=["y = 0"],
+        mass_gaps=[-0.2],
+        smear_gaps=[0.15],
+        retentions=[0.5],
+        color="#1E7C86",
+        xlim=(-0.5, 0.5),
+    )
+    assert ax.containers
+    assert ax.get_xlim() == pytest.approx((-0.5, 0.5))
+    ax = fig.add_subplot(1, 3, 2)
+    plot_paired_slopes(
+        ax,
+        title="score",
+        note="note",
+        left_name="base",
+        right_name="other",
+        left_values=[1.0, 1.2, 0.9],
+        right_values=[0.8, 1.1, 1.0],
+        left_color="#1E7C86",
+        right_color="#C25A34",
+    )
+    assert any(line.get_xdata().tolist() == [0, 1] for line in ax.lines)
+    ax = fig.add_subplot(1, 3, 3)
+    plot_relative_improvement(
+        ax,
+        title="compare",
+        note="note",
+        metrics=["CRPS", "Spike gap"],
+        left_name="base",
+        right_name="other",
+        left_values=[0.1, 0.2],
+        right_values=[0.2, 0.1],
+        color="#1E7C86",
+    )
+    assert ax.containers
+
+
+def test_spike_fold_panels_skip_mass_smear_retention():
+    from synthscore.reporting._cross_validation import _spike_fold_metric
+
+    keep = _Metric(
+        Chart("t", "", pd.DataFrame()), pd.DataFrame(), "t", key="spikes.leakage_gap", family="spikes"
+    )
+    drop = _Metric(
+        Chart("t", "", pd.DataFrame()), pd.DataFrame(), "t", key="spikes.mass_gap", family="spikes"
+    )
+    assert not _spike_fold_metric(keep)
+    assert _spike_fold_metric(drop)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from textwrap import wrap
 from typing import NamedTuple
@@ -12,33 +12,58 @@ import pandas as pd
 
 # {ref} is "Holdout" or "Target", depending on what the scores compare against.
 LABELS = {
-    "num_ks": "Numeric KS Distance", "ks": "KS Distance", "ks_cutoff": "KS Screening Cutoff",
-    "num_wasserstein": "Normalized Wasserstein Distance", "wasserstein": "Normalized Wasserstein Distance",
-    "num_mean_shift": "Normalized Mean Shift", "mean_shift": "Normalized Mean Shift",
-    "num_std_gap": "Standard Deviation Gap", "std_gap": "Standard Deviation Gap",
-    "num_iqr_gap": "IQR Gap", "num_tail_gap": "Tail Range Gap", "tail_gap": "Tail Range Gap",
-    "cat_tvd": "Categorical TVD", "cat_coverage": "Category Coverage",
-    "cat_entropy_gap": "Categorical Entropy Gap", "cat_novel_mass": "Novel Category Mass",
+    "num_ks": "Numeric KS Distance",
+    "ks": "KS Distance",
+    "ks_cutoff": "KS Screening Cutoff",
+    "num_wasserstein": "Normalized Wasserstein Distance",
+    "wasserstein": "Normalized Wasserstein Distance",
+    "num_mean_shift": "Normalized Mean Shift",
+    "mean_shift": "Normalized Mean Shift",
+    "num_std_gap": "Standard Deviation Gap",
+    "std_gap": "Standard Deviation Gap",
+    "num_iqr_gap": "IQR Gap",
+    "num_tail_gap": "Tail Range Gap",
+    "tail_gap": "Tail Range Gap",
+    "cat_tvd": "Categorical TVD",
+    "cat_coverage": "Category Coverage",
+    "cat_entropy_gap": "Categorical Entropy Gap",
+    "cat_novel_mass": "Novel Category Mass",
     "num_num_spearman_mae": "Spearman Correlation Error",
-    "cat_cat_cramers_v_mae": "Cramér's V Error", "num_cat_eta_mae": "Correlation Ratio Error",
-    "exact_excess": "Exact Copy Excess", "near_excess": "Near-Copy Excess",
-    "synth_exact_share": "Generated Exact Copy Share", "synth_near_share": "Generated Near-Copy Share",
-    "holdout_exact_share": "Holdout Exact Copy Share", "holdout_near_share": "Holdout Near-Copy Share",
-    "near_cutoff": "Near-Copy Distance Cutoff", "distance_ratio": "Distance to Training Ratio",
+    "cat_cat_cramers_v_mae": "Cramér's V Error",
+    "num_cat_eta_mae": "Correlation Ratio Error",
+    "exact_excess": "Exact Copy Excess",
+    "near_excess": "Near-Copy Excess",
+    "synth_exact_share": "Generated Exact Copy Share",
+    "synth_near_share": "Generated Near-Copy Share",
+    "holdout_exact_share": "Holdout Exact Copy Share",
+    "holdout_near_share": "Holdout Near-Copy Share",
+    "near_cutoff": "Near-Copy Distance Cutoff",
+    "distance_ratio": "Distance to Training Ratio",
     "n_synth_scored": "Generated Rows Checked",
     "n_holdout_scored": "Holdout Rows Checked",
-    "crps": "Per-Input CRPS", "atom_error": "Per-Input Spike Rate Error",
-    "pair_tvd": "Pairwise TVD", "n_valid_real": "{count}",
-    "n_valid_synth": "Observed Generated Count", "mass_gap": "Spike Share Gap",
-    "real_mass": "{ref} Frequency", "synth_mass": "Generated Frequency",
+    "crps": "Per-Input CRPS",
+    "atom_error": "Per-Input Spike Rate Error",
+    "pair_tvd": "Pairwise TVD",
+    "n_valid_real": "{count}",
+    "n_valid_synth": "Observed Generated Count",
+    "mass_gap": "Spike frequency gap",
+    "real_mass": "{ref} Frequency",
+    "synth_mass": "Generated Frequency",
     "reference_mass": "Training Frequency",
-    "real": "{ref} Value", "synth": "Generated Value",
-    "mean_real": "{ref} Mean", "mean_synth": "Generated Mean",
-    "sd_real": "{ref} Standard Deviation", "sd_synth": "Generated Standard Deviation",
+    "real": "{ref} Value",
+    "synth": "Generated Value",
+    "mean_real": "{ref} Mean",
+    "mean_synth": "Generated Mean",
+    "sd_real": "{ref} Standard Deviation",
+    "sd_synth": "Generated Standard Deviation",
     "log_std_ratio": "Log Standard Deviation Ratio",
-    "real_smear": "{ref} Nearby Frequency", "synth_smear": "Generated Nearby Frequency",
-    "smear_gap": "Near-Spike Share Gap", "real_leakage": "{ref} Leakage",
-    "synth_leakage": "Generated Leakage", "leakage_gap": "Leakage Gap",
+    "real_smear": "{ref} Nearby Frequency",
+    "synth_smear": "Generated Nearby Frequency",
+    "smear_gap": "Near-spike frequency gap",
+    "real_leakage": "{ref} Leakage",
+    "synth_leakage": "Generated Leakage",
+    "leakage_gap": "Spike leakage gap",
+    "retention": "Spike retention (recovery)",
 }
 _TARGET_WORDS = {
     "holdout": {"ref": "Holdout", "count": "Observed Holdout Count"},
@@ -46,17 +71,33 @@ _TARGET_WORDS = {
 }
 _ACRONYMS = {"ks": "KS", "tvd": "TVD", "iqr": "IQR", "sd": "SD"}
 ROW_KEYS = {
-    "numerical": ["column"], "categorical": ["column"], "pairs": ["a", "b"],
-    "strong_summary": ["kind"], "checks": ["column"], "groups": ["numerical", "categorical", "category"],
-    "quantiles": ["column", "quantile"], "tails": ["column", "side", "quantile"],
-    "asymmetry": ["column"], "spikes": ["column", "atom"], "grids": ["column"],
+    "numerical": ["column"],
+    "categorical": ["column"],
+    "pairs": ["a", "b"],
+    "strong_summary": ["kind"],
+    "checks": ["column"],
+    "groups": ["numerical", "categorical", "category"],
+    "quantiles": ["column", "quantile"],
+    "tails": ["column", "side", "quantile"],
+    "asymmetry": ["column"],
+    "spikes": ["column", "atom"],
+    "grids": ["column"],
     "copies": ["compared"],
 }
 COLORS = (
-    "#246F78", "#AD5837", "#68706A", "#575897", "#8A642C",
-    "#2F6DB5", "#9C3D6B", "#4F7A28", "#B07A10", "#5A4A42",
+    "#1E7C86",
+    "#C25A34",
+    "#5F6B64",
+    "#5656A0",
+    "#9A6B24",
+    "#2A6FBF",
+    "#A83D6F",
+    "#4A7F24",
+    "#C08512",
+    "#5A4A42",
 )
-PAPER, INK, MUTED = "#FAFAF6", "#162E32", "#526266"
+PAPER, INK, MUTED, RULE = "#F7F5EF", "#132A2E", "#4E5E62", "#D5DDD8"
+PAGE_HEIGHT = 8.3  # uniform PDF page height in inches
 
 
 @dataclass(frozen=True)
@@ -78,28 +119,57 @@ class Field:
 # Default y-axis ranges, chosen by the kind of quantity measured. They only stop
 # a tiny value from being stretched to fill a plot. They say nothing about which
 # differences matter, and never affect the order of plots.
-_SHARE = .05  # shares of rows, and distances on a 0 to 1 scale
-_RELATIVE = .1  # standard deviation units, grid steps and association errors
+_SHARE = 0.05  # shares of rows, and distances on a 0 to 1 scale
+_RELATIVE = 0.1  # standard deviation units, grid steps and association errors
 # Smallest top of each overall score's axis, which starts at 0.
 SCORE_SPAN = {
-    **dict.fromkeys((
-        "num_ks", "num_std_gap", "num_iqr_gap", "num_tail_gap", "cat_tvd", "cat_entropy_gap",
-        "cat_novel_mass", "missing_rate_gap", "pair_tvd", "atom_error", "off_grid_rate",
-        "exact_excess", "near_excess",
-    ), _SHARE),
-    **dict.fromkeys((
-        "num_wasserstein", "num_mean_shift", "crps", "mean_distance_steps",
-        "num_num_spearman_mae", "cat_cat_cramers_v_mae", "num_cat_eta_mae",
-    ), _RELATIVE),
+    **dict.fromkeys(
+        (
+            "num_ks",
+            "num_std_gap",
+            "num_iqr_gap",
+            "num_tail_gap",
+            "cat_tvd",
+            "cat_entropy_gap",
+            "cat_novel_mass",
+            "missing_rate_gap",
+            "pair_tvd",
+            "atom_error",
+            "off_grid_rate",
+            "exact_excess",
+            "near_excess",
+        ),
+        _SHARE,
+    ),
+    **dict.fromkeys(
+        (
+            "num_wasserstein",
+            "num_mean_shift",
+            "crps",
+            "mean_distance_steps",
+            "num_num_spearman_mae",
+            "cat_cat_cramers_v_mae",
+            "num_cat_eta_mae",
+        ),
+        _RELATIVE,
+    ),
     "cat_coverage": 1.0,  # a fraction where 1 is perfect, so show all of it
 }
 # Smallest half-range of each gap's axis, centred on its ideal.
 MIN_SPAN = {
-    **dict.fromkeys((
-        ("spikes", "mass_gap"), ("spikes", "smear_gap"), ("spikes", "leakage_gap"), ("tails", "gap"),
-        ("groups", "lower_tail_gap"), ("groups", "upper_tail_gap"),
-    ), _SHARE),
-    ("spikes", "retention"): .2, ("asymmetry", "gap"): _RELATIVE,
+    **dict.fromkeys(
+        (
+            ("spikes", "mass_gap"),
+            ("spikes", "smear_gap"),
+            ("spikes", "leakage_gap"),
+            ("tails", "gap"),
+            ("groups", "lower_tail_gap"),
+            ("groups", "upper_tail_gap"),
+        ),
+        _SHARE,
+    ),
+    ("spikes", "retention"): 0.2,
+    ("asymmetry", "gap"): _RELATIVE,
     ("numerical", "log_std_ratio"): _RELATIVE,
 }
 # Gaps in a column's own units are drawn against that column's spread instead.
@@ -159,30 +229,65 @@ _SIGNED = Field("Closer to zero is better", scale="signed", show_ideal=True)
 _LOCATION = Field(scale="data")
 FIELDS = {
     # Errors, where lower is better.
-    **dict.fromkeys((
-        "ks", "wasserstein", "mean_shift", "std_gap", "iqr_gap", "tail_gap", "tvd",
-        "entropy_gap", "novel_mass", "abs_diff", "pair_tvd", "missing_rate_gap",
-        "synth_mean_distance_steps",
-    ), _LOWER),
+    **dict.fromkeys(
+        (
+            "ks",
+            "wasserstein",
+            "mean_shift",
+            "std_gap",
+            "iqr_gap",
+            "tail_gap",
+            "tvd",
+            "entropy_gap",
+            "novel_mass",
+            "abs_diff",
+            "pair_tvd",
+            "missing_rate_gap",
+            "synth_mean_distance_steps",
+        ),
+        _LOWER,
+    ),
     # Signed gaps.
-    **dict.fromkeys((
-        "gap", "mass_gap", "smear_gap", "leakage_gap", "log_std_ratio",
-        "median_gap", "lower_tail_gap", "upper_tail_gap",
-    ), _SIGNED),
+    **dict.fromkeys(
+        (
+            "gap",
+            "mass_gap",
+            "smear_gap",
+            "leakage_gap",
+            "log_std_ratio",
+            "median_gap",
+            "lower_tail_gap",
+            "upper_tail_gap",
+        ),
+        _SIGNED,
+    ),
     "coverage": Field(_DIRECTION_ARROW["higher"], ideal=1.0),
     "retention": Field("Closer to 1 is better", ideal=1.0, scale="ratio", show_ideal=True),
     # Positions without a generated and holdout pair.
-    **dict.fromkeys((
-        "real", "mean_real", "sd_real", "real_median", "real_iqr",
-        "cutoff", "lower_cutoff", "upper_cutoff", "origin",
-    ), _LOCATION),
+    **dict.fromkeys(
+        (
+            "real",
+            "mean_real",
+            "sd_real",
+            "real_median",
+            "real_iqr",
+            "cutoff",
+            "lower_cutoff",
+            "upper_cutoff",
+            "origin",
+        ),
+        _LOCATION,
+    ),
     # Generated fields and their holdout partners. Row counts are not paired,
     # because the two tables can have very different sizes.
     **{
         generated: replace(_LOCATION, holdout=holdout)
         for generated, holdout in (
-            ("synth", "real"), ("mean_synth", "mean_real"), ("sd_synth", "sd_real"),
-            ("synth_median", "real_median"), ("synth_iqr", "real_iqr"),
+            ("synth", "real"),
+            ("mean_synth", "mean_real"),
+            ("sd_synth", "sd_real"),
+            ("synth_median", "real_median"),
+            ("synth_iqr", "real_iqr"),
         )
     },
     **{
@@ -233,18 +338,38 @@ def label(name: str, target: str = "holdout") -> str:
 _GAP_TITLES = {"quantiles": "Percentile Gap", "tails": "Tail Share Gap"}
 
 
+# Spike diagnostics are one family: frequency, recovery, near-mass, leakage.
+_SPIKE_TITLES = {
+    "mass_gap": "Spike frequency gap",
+    "retention": "Spike retention (recovery)",
+    "smear_gap": "Near-spike frequency gap",
+    "leakage_gap": "Spike leakage gap",
+}
+SPIKE_ROLE_FIELDS = tuple(_SPIKE_TITLES)
+SPIKE_FIELD_ORDER = {field: index for index, field in enumerate(SPIKE_ROLE_FIELDS)}
+_SPIKE_READINGS = {
+    "mass_gap": "Difference in the share at this spike, allowing for tolerance",
+    "retention": "Share of the target's mass kept here; 1 is perfect recovery",
+    "smear_gap": "Difference in nearby frequency beyond the spike tolerance",
+    "leakage_gap": "Difference in the share beyond this floor or cap, allowing for tolerance",
+}
+
+
 def field_title(table: str, field: str, target: str = "holdout") -> str:
     if field == "gap":
         return _GAP_TITLES.get(table, f"{label(table)} Gap")
     if (table, field) == ("pairs", "abs_diff"):
         return f"Association Gap ({_DIRECTION_ARROW['lower']})"
-    title = label(field, target)
+    if table == "spikes" and field in _SPIKE_TITLES:
+        title = _SPIKE_TITLES[field]
+    else:
+        title = label(field, target)
     arrow = field_spec(field, table).judgement
     return f"{title} ({arrow})" if arrow in _DIRECTION_ARROW.values() else title
 
 
 def _percentile(level: float) -> str:
-    if level == .5:
+    if level == 0.5:
         return "median"
     number = round(100 * level, 6)
     suffix = "th"
@@ -271,8 +396,10 @@ def row_context(table: str, key: object) -> str:
     return " / ".join(str(value) for value in key) if isinstance(key, tuple) else str(key)
 
 
-def field_note(context: str, field: str, spec: Field) -> str:
+def field_note(context: str, field: str, spec: Field, *, table: str = "") -> str:
     """What a diagnostic plot is about, and how to read it."""
+    if table == "spikes" and field in _SPIKE_READINGS:
+        return f"{context}. {_SPIKE_READINGS[field]}"
     if spec.judgement is None or (spec.judgement in _DIRECTION_ARROW.values() and field != "abs_diff"):
         return context
     if field == "retention":
@@ -299,7 +426,12 @@ def score_note(name: str, *, caveat: str = "") -> str:
 
 
 def set_y_scale(
-    ax, values: list[float], scale: str, *, min_span: float = 0.0, highest: float = np.inf,
+    ax,
+    values: list[float],
+    scale: str,
+    *,
+    min_span: float = 0.0,
+    highest: float = np.inf,
 ) -> None:
     """Set limits and ticks, leaving room above the points for their labels.
 
@@ -321,19 +453,19 @@ def set_y_scale(
         bottom, top = centre - half, centre + half
         if scale == "ratio":
             # A ratio cannot be negative. The margin keeps markers at zero whole.
-            bottom, lowest_tick = max(bottom, -.05), 0.0
+            bottom, lowest_tick = max(bottom, -0.05), 0.0
     elif scale == "zero" and low >= 0:
         top = max(1.35 * high, min_span) or 1.0
         # Space below zero keeps markers at zero whole. It gets no ticks.
-        bottom, lowest_tick = -.08 * top, 0.0
+        bottom, lowest_tick = -0.08 * top, 0.0
     else:
         span = high - low
         # Nearly constant values would otherwise be zoomed in to rounding noise.
         if span <= 1e-9 * max(abs(low), abs(high)):
-            span = .1 * abs(high) or 1.0
-        bottom, top = low - .2 * span, high + .35 * span
+            span = 0.1 * abs(high) or 1.0
+        bottom, top = low - 0.2 * span, high + 0.35 * span
         if low >= 0:
-            bottom, lowest_tick = max(bottom, -.08 * top), 0.0
+            bottom, lowest_tick = max(bottom, -0.08 * top), 0.0
     ax.set_ylim(bottom, top)
     start = max(bottom, lowest_tick)
     ticks = MaxNLocator(4).tick_values(start, min(top, highest))
@@ -341,25 +473,45 @@ def set_y_scale(
     ax.ticklabel_format(axis="y", useOffset=False)
 
 
-def wrapped_lines(note: str) -> int:
-    return sum(len(wrap(part, 74)) for part in note.split("\n"))
-
-
 def style_axis(ax, title: str, note: str, line: Line | None) -> None:
-    lines = 1 + wrapped_lines(note)
-    ax.set_title("\n".join(wrap(title, 48)), loc="left", weight="bold", fontsize=11, pad=max(24, 11 * lines))
-    wrapped = "\n".join(line for part in note.split("\n") for line in wrap(part, 74))
-    ax.text(0, 1.02, wrapped, transform=ax.transAxes, fontsize=8, color=MUTED, linespacing=1.3)
-    ax.spines[["top", "right", "left", "bottom"]].set_visible(False)
-    ax.tick_params(length=0, labelsize=8)
-    ax.grid(axis="y", color="#DFE6E2", lw=.7)
+    title_lines = wrap(title, 46) or [title]
+    note_lines = [part for chunk in note.split("\n") for part in wrap(chunk, 70)] if note else []
+    # Title above the note; pad is in points above the axes.
+    pad = 7 + 10 * len(note_lines)
+    ax.set_title("\n".join(title_lines), loc="left", weight="bold", fontsize=11, pad=pad)
+    if note_lines:
+        # Just above the axes, under the title — never into the data area.
+        ax.text(
+            0,
+            1.01,
+            "\n".join(note_lines),
+            transform=ax.transAxes,
+            fontsize=7.5,
+            color=MUTED,
+            linespacing=1.25,
+            va="bottom",
+        )
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.spines["bottom"].set_visible(True)
+    ax.spines["bottom"].set_color(RULE)
+    ax.spines["bottom"].set_linewidth(1.0)
+    ax.tick_params(length=0, labelsize=8, colors=INK)
+    ax.grid(axis="y", color=RULE, lw=0.85, alpha=0.9)
+    ax.set_facecolor(PAPER)
     ax.set_axisbelow(True)
     if line is not None:
-        ax.axhline(line.level, color=MUTED, lw=1, ls="--" if line.measured else ":", zorder=1)
+        ax.axhline(line.level, color=MUTED, lw=1.15, ls="--" if line.measured else ":", zorder=1, alpha=0.9)
         # The label sits past the right edge so it cannot cover a point's value.
-        ax.annotate(f"{line.label}\n{line.level:.3g}", (1, line.level),
-                    xycoords=("axes fraction", "data"), xytext=(4, 0),
-                    textcoords="offset points", va="center", fontsize=7, color=MUTED)
+        ax.annotate(
+            f"{line.label}\n{line.level:.3g}",
+            (1, line.level),
+            xycoords=("axes fraction", "data"),
+            xytext=(5, 0),
+            textcoords="offset points",
+            va="center",
+            fontsize=7,
+            color=MUTED,
+        )
 
 
 def require_matplotlib():
@@ -371,48 +523,224 @@ def require_matplotlib():
     return PdfPages, Figure
 
 
+def plot_area_top(
+    heading: str,
+    detail: str = "",
+    *,
+    floor: float = 0.58,
+    ceiling: float = 0.78,
+) -> float:
+    """Axes top in figure coordinates, below the wrapped masthead text."""
+    heading_lines = wrap(heading, 72) or [heading]
+    detail_lines = [line for part in detail.split("\n") for line in wrap(part, 118)] if detail else []
+    return min(
+        ceiling,
+        max(floor, 0.945 - 0.028 * len(heading_lines) - 0.022 * len(detail_lines) - 0.05),
+    )
+
+
+def new_page(width: float, report: str, heading: str, detail: str = ""):
+    """Create a uniform landscape page with masthead text."""
+    _, figure_type = require_matplotlib()
+    figure = figure_type(figsize=(width, PAGE_HEIGHT), facecolor=PAPER)
+    figure.text(0.07, 0.975, report, size=9, color=MUTED)
+    heading_lines = wrap(heading, 72) or [heading]
+    figure.text(
+        0.07,
+        0.945,
+        "\n".join(heading_lines),
+        size=17,
+        weight="bold",
+        color=INK,
+        linespacing=1.15,
+        va="top",
+    )
+    detail_top = 0.945 - 0.028 * len(heading_lines) - 0.012
+    detail_lines = [line for part in detail.split("\n") for line in wrap(part, 118)] if detail else []
+    if detail_lines:
+        figure.text(
+            0.07,
+            detail_top,
+            "\n".join(detail_lines),
+            color=MUTED,
+            size=9,
+            linespacing=1.35,
+            va="top",
+        )
+    return figure
+
+
+def _masthead(figure, report: str, heading: str, detail: str = "") -> None:
+    """Add the report name, page heading, and detail to an existing figure."""
+    # Kept for write_grid_pages, which creates the figure before fitting rows.
+    figure.text(0.07, 0.975, report, size=9, color=MUTED)
+    heading_lines = wrap(heading, 72) or [heading]
+    figure.text(
+        0.07,
+        0.945,
+        "\n".join(heading_lines),
+        size=17,
+        weight="bold",
+        color=INK,
+        linespacing=1.15,
+        va="top",
+    )
+    detail_top = 0.945 - 0.028 * len(heading_lines) - 0.012
+    detail_lines = [line for part in detail.split("\n") for line in wrap(part, 118)] if detail else []
+    if detail_lines:
+        figure.text(
+            0.07,
+            detail_top,
+            "\n".join(detail_lines),
+            color=MUTED,
+            size=9,
+            linespacing=1.35,
+            va="top",
+        )
+
+
+def _fit_plot_rows(figure, rows: int) -> bool:
+    """Reserve space for the actual text above and below each row."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    canvas = FigureCanvasAgg(figure)
+    figure.draw_without_rendering()
+    renderer = canvas.get_renderer()
+    height = figure.bbox.height
+    gap = 10 * figure.dpi / 72 / height
+    above, below = [], []
+    for row in range(rows):
+        axes = figure.axes[2 * row : 2 * row + 2]
+        bounds = [(ax.bbox, ax.get_tightbbox(renderer)) for ax in axes]
+        above.append(max(0.0, *(tight.y1 - box.y1 for box, tight in bounds)) / height)
+        below.append(max(0.0, *(box.y0 - tight.y0 for box, tight in bounds)) / height)
+
+    top = min(text.get_window_extent(renderer).y0 for text in figure.texts) / height - gap
+    bottom = max((legend.get_window_extent(renderer).y1 / height for legend in figure.legends), default=0.04)
+    plot_height = (top - bottom - sum(above) - sum(below) - rows * gap) / rows
+    if rows > 1 and plot_height * figure.get_figheight() * 72 < 55:
+        return False
+    for row in range(rows):
+        top -= above[row]
+        for ax in figure.axes[2 * row : 2 * row + 2]:
+            position = ax.get_position()
+            ax.set_position((position.x0, top - plot_height, position.width, plot_height))
+        top -= plot_height + below[row] + gap
+    return True
+
+
 def write_grid_pages(
-    pdf, title: str, subtitle: str, items: list, draw: Callable, width: float, *,
-    rows: int = 3, finish: Callable | None = None,
+    pdf,
+    report: str,
+    heading: str,
+    detail: str,
+    items: list,
+    draw: Callable,
+    width: float,
+    *,
+    rows: int = 3,
+    finish: Callable | None = None,
 ) -> list:
     """Draw items two to a row and return the figures.
 
-    ``finish`` can add to each figure before it is saved.
+    ``report`` is the small running name; ``heading`` is the large page title.
+    ``finish`` can add to each figure before it is saved. Leftover pages use
+    fewer rows; page size stays ``PAGE_HEIGHT`` so slides do not resize.
     """
     _, figure_type = require_matplotlib()
-    # A tall subtitle needs the plots to start lower.
-    tall = subtitle.count("\n") >= 2
     figures = []
-    bottom = .055 if tall else .10
-    hspace = 1.45 if tall else 1.19
-    if rows < 3:
-        # Fewer, taller plots leave room below them.
-        bottom, hspace = .14, .62
-    for start in range(0, len(items), 2 * rows):
-        figure = figure_type(figsize=(width, 8.3), facecolor=PAPER)
-        figure.text(.07, .955, title, size=20, weight="bold", color=INK)
-        figure.text(.07, .885 if tall else .89, subtitle, color=MUTED, size=9.5,
-                    linespacing=1.45, va="center" if tall else "baseline")
-        grid = figure.add_gridspec(rows, 2, left=.09, right=.93, top=.70 if tall else .783,
-                                   bottom=bottom, hspace=hspace, wspace=.22 if rows < 3 else .30)
-        for slot, item in enumerate(items[start:start + 2 * rows]):
-            draw(figure.add_subplot(grid[slot // 2, slot % 2]), item)
-        if finish is not None:
-            finish(figure)
+    index = 0
+    while index < len(items):
+        page_rows = min(rows, max(1, (len(items) - index + 1) // 2))
+        while True:
+            figure = figure_type(figsize=(width, PAGE_HEIGHT), facecolor=PAPER)
+            _masthead(figure, report, heading, detail)
+            grid = figure.add_gridspec(page_rows, 2, left=0.08, right=0.94, wspace=0.28)
+            batch = items[index : index + 2 * page_rows]
+            for slot, item in enumerate(batch):
+                cell = grid[0, :] if len(batch) == 1 else grid[slot // 2, slot % 2]
+                draw(figure.add_subplot(cell), item)
+            if finish is not None:
+                finish(figure)
+            if _fit_plot_rows(figure, page_rows):
+                break
+            page_rows -= 1
+            if page_rows < 1:
+                break
         pdf.savefig(figure)
         figures.append(figure)
+        index += len(batch)
     return figures
 
 
-def write_note_pages(pdf, notes: list[str]) -> None:
+def _note_sections(
+    notes: Sequence[str] | Sequence[tuple[str, Sequence[str]]],
+) -> list[tuple[str, list[str]]]:
+    """Accept a flat note list or ``(heading, notes)`` groups from comparisons."""
+    if not notes:
+        return []
+    if isinstance(notes[0], str):
+        return [("", list(dict.fromkeys(notes)))]  # type: ignore[arg-type]
+    sections = []
+    for heading, items in notes:  # type: ignore[misc]
+        unique = list(dict.fromkeys(items))
+        if unique:
+            sections.append((str(heading), unique))
+    return sections
+
+
+def write_note_pages(
+    pdf,
+    notes: Sequence[str] | Sequence[tuple[str, Sequence[str]]],
+    report: str = "",
+) -> None:
+    """List omitted plots. Keep each note whole; print each comparison heading once."""
+    sections = _note_sections(notes)
+    if not sections:
+        return
     _, figure_type = require_matplotlib()
-    lines = [line for note in notes for line in wrap(note, 116)]
-    for start in range(0, len(lines), 27):
+    # Blocks are atomic: a heading, a blank spacer, or one wrapped note.
+    blocks: list[tuple[str, list[str]]] = []
+    for index, (heading, items) in enumerate(sections):
+        if index and heading:
+            blocks.append(("blank", [""]))
+        if heading:
+            blocks.append(("heading", [heading]))
+        for note in items:
+            blocks.append(("note", wrap(note, 108) or [note]))
+
+    capacity = 24
+    start = 0
+    while start < len(blocks):
+        used, end = 0, start
+        while end < len(blocks):
+            kind, lines = blocks[end]
+            need = 1 if kind == "blank" else len(lines)
+            if end > start and used + need > capacity:
+                break
+            used += need
+            end += 1
+        if end == start:
+            end = start + 1  # one note longer than a page
+        # Do not end a page on a bare section heading.
+        if end - start >= 2 and blocks[end - 1][0] == "heading":
+            end -= 1
         figure = figure_type(figsize=(11.7, 8.3), facecolor=PAPER)
-        figure.text(.07, .93, "What is not plotted, and why", size=23, weight="bold", color=INK)
-        for row, line in enumerate(lines[start:start + 27]):
-            figure.text(.07, .865 - row * .027, line, size=9, color=INK)
+        _masthead(figure, report or "SynthScore", "What is not plotted, and why")
+        row = 0
+        for kind, lines in blocks[start:end]:
+            if kind == "blank":
+                row += 1
+                continue
+            for line in lines:
+                y = 0.86 - row * 0.028
+                if kind == "heading":
+                    figure.text(0.07, y, line, size=10, weight="bold", color=INK)
+                else:
+                    figure.text(0.07, y, line, size=9, color=MUTED)
+                row += 1
         pdf.savefig(figure)
+        start = end
 
 
 def separation(means: np.ndarray, spreads: np.ndarray) -> float:
@@ -447,7 +775,8 @@ class Chart:
     data: pd.DataFrame
     line: Line | None = None
     scale: str = "zero"
-    paired: bool = False  # differences from a baseline, which sits at zero
+    paired: bool = False  # paired slope vs ``baseline`` when set
+    baseline: str | None = None  # left side of a paired slope plot
     min_span: float = 0.0  # see set_y_scale
     highest: float = np.inf
     include: tuple[float, ...] = ()  # extra values the y-axis must cover
@@ -455,12 +784,14 @@ class Chart:
 
 
 def rank_charts(
-    charts: list[Chart], statistics: Callable[[Chart], tuple[np.ndarray, np.ndarray]],
+    charts: list[Chart],
+    statistics: Callable[[Chart], tuple[np.ndarray, np.ndarray]],
 ) -> list[Chart]:
     """Order plots by how far apart their series are, largest first.
 
     ``statistics`` returns each series' mean and spread.
     """
+
     def gap(chart: Chart) -> float:
         means, spreads = statistics(chart)
         return separation(means, spreads) if len(means) > 1 else 0.0
@@ -475,10 +806,18 @@ def all_ideal(values: pd.Series, ideal: float) -> bool:
 # Opt-in diagnostics whose metadata or variable partitions are not comparable
 # as generic error charts. Full detail remains in MetricReport.details.
 SPECIAL_DETAIL_TABLES = {
-    "pair_tvd_calibration", "pair_tvd_calibration_summary", "localized_pairs",
-    "joint_cells", "numeric_profile_summary", "cdf_profile", "quantile_profile",
+    "pair_tvd_calibration",
+    "pair_tvd_calibration_summary",
+    "localized_pairs",
+    "joint_cells",
+    "numeric_profile_summary",
+    "cdf_profile",
+    "quantile_profile",
     "wasserstein_regions",
-    "marginal_coverage", "conditional_coverage", "metric_coverage", "matched_metric_coverage",
+    "marginal_coverage",
+    "conditional_coverage",
+    "metric_coverage",
+    "matched_metric_coverage",
 }
 
 
@@ -511,8 +850,10 @@ def special_detail_notes(name, table, notes):
         _coverage_notes(table, notes, matched=name == "matched_metric_coverage")
         return
     if name in {"joint_cells", "cdf_profile", "quantile_profile", "wasserstein_regions"}:
-        notes.append(f"{label(name)}: full drill-down available in MetricReport.details; "
-                     "not plotted in this PDF (run-specific grids or partitions).")
+        notes.append(
+            f"{label(name)}: full drill-down available in MetricReport.details; "
+            "not plotted in this PDF (run-specific grids or partitions)."
+        )
         return
     if name.startswith("pair_tvd_calibration"):
         notes.append(
@@ -591,8 +932,10 @@ def special_detail_notes(name, table, notes):
         ),
     }[name]
     if name == "localized_pairs" and "permutation_p" in table:
-        notes.append("Permutation p-values: unadjusted; valid only for exchangeable evaluation rows "
-                     "conditional on the fixed reference. They are not measures of discrepancy magnitude.")
+        notes.append(
+            "Permutation p-values: unadjusted; valid only for exchangeable evaluation rows "
+            "conditional on the fixed reference. They are not measures of discrepancy magnitude."
+        )
     for row in table.to_dict("records"):
         parts = []
         for key in ("_generator", "_seed", "repeat", "fold", *fields):

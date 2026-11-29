@@ -13,6 +13,23 @@ import pandas as pd
 from .._evaluate import CrossValidationReport
 from .._results import SCORES, summarize_folds
 from ._distributions import pooled_tables, write_distribution_pages
+from ._findings import pooled_spike_details, spike_findings, write_findings_pages, write_spike_zoom_pages
+from ._overview import (
+    PAGE_DEFAULT,
+    PAGE_DISTRIBUTIONS,
+    PAGE_FIDELITY,
+    PAGE_FINDINGS,
+    PAGE_OVERALL,
+    PAGE_RELATIVE,
+    PAGE_TABLES,
+    PAGE_ZOOM,
+    page_title,
+    question_page_order,
+    uses_overall_score_folds,
+    write_relative_pages,
+    write_spike_fidelity_pages,
+)
+from ._plots import plot_paired_slopes
 from ._shared import (
     COLORS,
     INK,
@@ -20,6 +37,8 @@ from ._shared import (
     PAPER,
     ROW_KEYS,
     SPECIAL_DETAIL_TABLES,
+    SPIKE_FIELD_ORDER,
+    SPIKE_ROLE_FIELDS,
     Chart,
     Line,
     all_ideal,
@@ -41,13 +60,31 @@ from ._shared import (
     write_note_pages,
 )
 
+# Re-exported for tests and callers that import page constants from this module.
+__all__ = [
+    "PAGE_DEFAULT",
+    "PAGE_DISTRIBUTIONS",
+    "PAGE_FIDELITY",
+    "PAGE_FINDINGS",
+    "PAGE_OVERALL",
+    "PAGE_RELATIVE",
+    "PAGE_TABLES",
+    "PAGE_ZOOM",
+    "question_page_order",
+    "uses_overall_score_folds",
+    "write_cross_validation_report",
+]
+
+# Fold scatter panels for these are replaced by diverging bar fidelity pages.
+_SPIKE_DIVERGING_FIELDS = frozenset({"mass_gap", "smear_gap", "retention"})
+
 _SCORE_CAVEATS = {
     "per_input.crps": "Even a perfect model scores above 0",
     "per_input.atom_error": "Even a perfect model scores above 0",
 }
 _SUMMARY_ROWS = 14
 # A difference between two series is drawn against at least this share of their error.
-_PAIRED_SPAN = .25
+_PAIRED_SPAN = 0.25
 
 
 @dataclass(frozen=True)
@@ -82,7 +119,7 @@ class _ModelGap:
     def percent_text(self) -> str:
         if self.missing:
             return "no result"
-        if 0 < self.percent < .01:
+        if 0 < self.percent < 0.01:
             return "under 1%"
         return f"{self.percent:.0%}"
 
@@ -104,6 +141,8 @@ class _Metric:
     summarize: bool = True
     key: str = ""  # how the caller refers to it, such as "spikes.mass_gap"
     limit: float = 0.0  # differences under this do not matter to the caller
+    family: str = ""  # detail table, such as "spikes"
+    bundle: str = ""  # shared context within a family, such as "payout exactly 0"
 
 
 def _scorable(errors: pd.DataFrame, models: Sequence[str]) -> pd.DataFrame:
@@ -117,7 +156,9 @@ def _scorable(errors: pd.DataFrame, models: Sequence[str]) -> pd.DataFrame:
 
 
 def _model_gap(
-    errors: pd.DataFrame, models: Sequence[str], limit: float = 0.0,
+    errors: pd.DataFrame,
+    models: Sequence[str],
+    limit: float = 0.0,
 ) -> _ModelGap | None:
     """Compare the models with the lowest and highest average error, fold by fold."""
     errors = _scorable(errors, models)
@@ -125,7 +166,7 @@ def _model_gap(
         return None
     wide = errors.pivot(index=["repeat", "fold"], columns="generator", values="value")
     wide = wide.reindex(columns=pd.unique(errors["generator"]).tolist())
-    # Averaged like the plot diamonds. The long form keeps a missing split as NaN.
+    # Averaged like the plot mean marks. The long form keeps a missing split as NaN.
     long = wide.reset_index().melt(["repeat", "fold"], var_name="generator", value_name="value")
     means = summarize_folds(long, ["generator"]).set_index("generator")["mean"].to_dict()
     shown = [name for name in models if name in wide]
@@ -152,8 +193,17 @@ def _model_gap(
     pair = tuple(name for name in shown if name in (better, worse))
     difference = 0.0 if percent == 0 else float(high - low)
     return _ModelGap(
-        percent, better, worse, means, int((a < b)[~same].sum()), int((b < a)[~same].sum()),
-        int(a.size), pair, missing, difference, negligible=bool(difference < limit),
+        percent,
+        better,
+        worse,
+        means,
+        int((a < b)[~same].sum()),
+        int((b < a)[~same].sum()),
+        int(a.size),
+        pair,
+        missing,
+        difference,
+        negligible=bool(difference < limit),
         splits=len(wide),
     )
 
@@ -209,65 +259,116 @@ def _header(report: CrossValidationReport) -> str:
         folds = sizes["fold"].nunique()
         repeated = f", repeated {groups} times" if groups > 1 else ""
         balanced = ", stratified" if report.split_method == "stratified" else ""
-        design = (f"Tested on {len(sizes)} train/test splits ({folds}-fold cross-validation"
-                  f"{repeated}{balanced})")
+        design = (
+            f"Tested on {len(sizes)} train/test splits ({folds}-fold cross-validation{repeated}{balanced})"
+        )
     if report.target == "true_process":
         target = f"about {sizes['n_target'].median():,.0f} samples from the true process"
+        caution = ""
     else:
         target = f"the held-out rows, about {sizes['n_target'].median():,.0f}"
+        caution = " A closer fit to this holdout can occur by chance."
     return (
         f"{design}. Each uses about {sizes['n_train'].median():,.0f} rows to train and "
         f"{sizes['n_holdout'].median():,.0f} to test.\n"
-        f"Each split's generated data is compared with {target}."
+        f"Each split's generated data is compared with {target}.{caution}"
     )
 
 
 def _legend(report: CrossValidationReport) -> str:
     runs = len(next(iter(next(iter(report.folds.values())).reports.values())))
     averaged = f" (average of {runs} runs)" if runs > 1 else ""
-    return f"Small dot: one test split{averaged}. Diamond: average. Won: test splits with the lower error."
+    return (
+        f"Small dot: one test split{averaged}. Horizontal mark: average. "
+        "Won: test splits with the lower error. "
+        "Paired pages use slope lines between the baseline and the compared series."
+    )
 
 
 def _plot_folds(ax, chart: Chart, names: list[str], colors: dict[str, str]) -> None:
-    """One dot per split and a diamond for the average."""
+    """Fold dots with a mean mark, or a paired slope when ``chart.baseline`` is set."""
+    if chart.paired and chart.baseline is not None and "baseline_value" in chart.data.columns:
+        other = names[0] if names else next(iter(chart.data["generator"]), "")
+        points = chart.data.sort_values(["repeat", "fold"])
+        plot_paired_slopes(
+            ax,
+            title=chart.title,
+            note=chart.note,
+            left_name=chart.baseline,
+            right_name=other,
+            left_values=points["baseline_value"].to_numpy(dtype=float),
+            right_values=points["value"].to_numpy(dtype=float),
+            left_color=colors.get(chart.baseline, MUTED),
+            right_color=colors.get(other, COLORS[0]),
+            min_span=chart.min_span,
+        )
+        return
     style_axis(ax, chart.title, chart.note, chart.line)
     means = summarize_folds(chart.data, ["generator"]).set_index("generator")["mean"]
     extent = [*chart.include] if chart.line is None else [*chart.include, chart.line.level]
+    labels: list[tuple[float, float, str, str]] = []
     for x, name in enumerate(names):
+        # Soft column behind each series so sparse dots still read as a group.
+        ax.axvspan(x - 0.38, x + 0.38, color=colors[name], alpha=0.05, zorder=0, lw=0)
         points = chart.data.loc[chart.data["generator"] == name]
         values = points["value"].to_numpy(dtype=float)
         values = values[np.isfinite(values)]
         if not values.size:
-            ax.text(x, .35, "No result", ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
+            ax.text(x, 0.35, "No result", ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
             continue
-        offsets = np.linspace(-.17, .05, values.size) if values.size > 1 else np.array([-.06])
-        ax.plot(x + offsets, values, "o", ms=2.8, alpha=.45, color=colors[name], mew=0)
+        offsets = np.linspace(-0.16, 0.16, values.size) if values.size > 1 else np.array([0.0])
+        ax.plot(
+            x + offsets, values, "o", ms=4.8, alpha=0.72, color=colors[name], mew=0.5, mec=PAPER, zorder=3
+        )
         extent += [values.min(), values.max()]
         if np.isfinite(means[name]):
-            ax.plot(x + .17, means[name], "D", ms=5, color=colors[name])
-            text = f"average {means[name]:.3g}"
+            mean = float(means[name])
+            # Short mean stroke across the column; not a full-width guide.
+            ax.plot(
+                [x - 0.28, x + 0.28],
+                [mean, mean],
+                color=colors[name],
+                lw=2.4,
+                solid_capstyle="round",
+                zorder=4,
+            )
+            text = f"{mean:.3g}"
+            anchor = mean
         else:
             text = f"finite in {values.size} of {len(points)} splits"
-        if chart.paired:
-            # Below zero the plotted series did better, above zero the baseline did.
-            text += f"\nwon {(values < 0).sum()}, lost {(values > 0).sum()}"
-            if tied := int((values == 0).sum()):
-                text += f", tied {tied}"
-        ax.annotate(text, (x, values.max()), xytext=(0, 5), textcoords="offset points",
-                    ha="center", fontsize=7.5, color=INK,
-                    bbox={"facecolor": "white", "edgecolor": "none", "pad": .6})
+            anchor = float(values.max())
+        labels.append((x, anchor, text, colors[name]))
     # Each win count sits under its own name, so long names need not be repeated.
     ticks = [
         "\n".join(wrap(name, 22)) + (f"\nwon {chart.wins[name]}" if name in chart.wins else "")
         for name in names
     ]
     ax.set_xticks(range(len(names)), ticks)
-    ax.set_xlim(-.55, len(names) - .45)
+    ax.set_xlim(-0.55, len(names) - 0.45)
     set_y_scale(ax, extent, chart.scale, min_span=chart.min_span, highest=chart.highest)
-    if chart.paired:
-        # Two-line labels need more headroom than single values.
-        bottom, top = ax.get_ylim()
-        ax.set_ylim(bottom, top + .12 * (top - bottom))
+    bottom, top = ax.get_ylim()
+    span = top - bottom or 1.0
+    # Keep labels inside the axes (under the title/note), not in the masthead band.
+    extra = 0.12 * span
+    ax.set_ylim(bottom - 0.06 * span, top + extra)
+    bottom, top = ax.get_ylim()
+    span = top - bottom or 1.0
+    for x, anchor, text, color in labels:
+        # Place the label on the side of the mean with more room.
+        above = anchor < bottom + 0.5 * span
+        ax.annotate(
+            text,
+            (x, anchor),
+            xytext=(0, 8 if above else -8),
+            textcoords="offset points",
+            ha="center",
+            va="bottom" if above else "top",
+            fontsize=7.5,
+            color=color,
+            weight="bold",
+            zorder=5,
+            bbox={"facecolor": PAPER, "edgecolor": "none", "pad": 0.5, "alpha": 0.92},
+        )
 
 
 def _distance(points: pd.DataFrame, ideal: float) -> pd.DataFrame:
@@ -278,13 +379,17 @@ def _run_average(rows: pd.DataFrame, field: str) -> pd.DataFrame:
     """Average a diagnostic over the runs of each series and split."""
     return (
         rows.groupby(["_generator", "repeat", "fold"], sort=False)[field]
-        .agg(lambda v: v.to_numpy(dtype=float).mean()).reset_index()
+        .agg(lambda v: v.to_numpy(dtype=float).mean())
+        .reset_index()
         .rename(columns={"_generator": "generator", field: "value"})
     )
 
 
 def _score_metrics(
-    report: CrossValidationReport, names: Sequence[str], notes: list[str], skip_perfect: bool,
+    report: CrossValidationReport,
+    names: Sequence[str],
+    notes: list[str],
+    skip_perfect: bool,
 ) -> list[_Metric]:
     metrics = []
     shown = report.per_fold.loc[report.per_fold["generator"].isin(names)]
@@ -297,15 +402,21 @@ def _score_metrics(
         else:
             note = score_note(name, caveat=_SCORE_CAVEATS.get(name, ""))
             chart = Chart(
-                score_title(name, score.better), note, points,
-                min_span=score_span(name), highest=score.bounds[1],
+                score_title(name, score.better),
+                note,
+                points,
+                min_span=score_span(name),
+                highest=score.bounds[1],
             )
             metrics.append(_Metric(chart, _distance(points, score.ideal), label(name), key=name))
     return metrics
 
 
 def _gap_metrics(
-    report: CrossValidationReport, names: Sequence[str], notes: list[str], skip_perfect: bool,
+    report: CrossValidationReport,
+    names: Sequence[str],
+    notes: list[str],
+    skip_perfect: bool,
 ) -> list[_Metric]:
     """Signed gaps and retention stay comparable although each fold has its own target."""
     tables: dict[str, list[pd.DataFrame]] = {}
@@ -317,8 +428,13 @@ def _gap_metrics(
                 for name, frame in run.details.items():
                     if not frame.empty:
                         tables.setdefault(name, []).append(
-                            frame.assign(_generator=generator, repeat=repeat, fold=fold,
-                                         **({"_seed": seed} if name in SPECIAL_DETAIL_TABLES else {})))
+                            frame.assign(
+                                _generator=generator,
+                                repeat=repeat,
+                                fold=fold,
+                                **({"_seed": seed} if name in SPECIAL_DETAIL_TABLES else {}),
+                            )
+                        )
     metrics = []
     spreads = column_spreads(tables.get("numerical", []))
     for name, frames in tables.items():
@@ -329,16 +445,15 @@ def _gap_metrics(
         if name not in ROW_KEYS:
             raise ValueError(f"Unregistered diagnostic detail table: {name}")
         keys = ROW_KEYS[name]
-        fields = {
-            field: spec for field in table.columns
-            if (spec := field_spec(field, name)).show_ideal
-        }
+        fields = {field: spec for field in table.columns if (spec := field_spec(field, name)).show_ideal}
         if not fields:
             continue
         for key, rows in table.groupby(keys if len(keys) > 1 else keys[0], dropna=False, sort=False):
             context = row_context(name, key)
             for field, spec in fields.items():
                 title = field_title(name, field, report.target)
+                # Spike role plots carry the atom in the title so the family stays readable.
+                shown = f"{title} · {context}" if name == "spikes" and field in SPIKE_ROLE_FIELDS else title
                 path = f"{label(name)} / {context} / {title}"
                 if rows[field].isna().all():
                     notes.append(f"{path}: not available")
@@ -350,7 +465,7 @@ def _gap_metrics(
                 # Measured run by run, so that errors in opposite directions do not cancel.
                 distances = _run_average(rows.assign(**{field: (rows[field] - spec.ideal).abs()}), field)
                 found = len(points[["repeat", "fold"]].drop_duplicates())
-                note = field_note(context, field, spec)
+                note = field_note(context, field, spec, table=name)
                 if found < len(report.folds):
                     note += f" (only in {found} of {len(report.folds)} splits)"
                 # One column's values at 0 and at 1,000, say, share one y-axis, so
@@ -362,31 +477,118 @@ def _gap_metrics(
                 averages = per_split.agg(lambda v: v.to_numpy(dtype=float).mean())
                 finite = averages[np.isfinite(averages)]
                 chart = Chart(
-                    title, note, points, Line("Perfect", spec.ideal, measured=False),
-                    spec.scale, min_span=gap_span(name, field, column, spreads),
+                    shown,
+                    note,
+                    points,
+                    Line("Perfect", spec.ideal, measured=False),
+                    spec.scale,
+                    min_span=gap_span(name, field, column, spreads),
                     include=(finite.min(), finite.max()) if len(finite) else (),
                 )
-                # Retention restates the frequency gap as a ratio, so the summary lists only one.
-                metrics.append(_Metric(
-                    chart, distances, f"{title}: {context}",
-                    summarize=field != "retention", key=f"{name}.{field}",
-                ))
+                # Spike mass/smear/retention appear on fidelity pages, not the summary table
+                # or fold grids. Retention also restates mass_gap as a ratio.
+                metrics.append(
+                    _Metric(
+                        chart,
+                        distances,
+                        f"{title}: {context}",
+                        summarize=not (name == "spikes" and field in _SPIKE_DIVERGING_FIELDS),
+                        key=f"{name}.{field}",
+                        family=name,
+                        bundle=str(context),
+                    )
+                )
     return metrics
 
 
+def _spike_fold_metric(metric: _Metric) -> bool:
+    """True for spike fold-scatter panels replaced by diverging bars."""
+    field = metric.key.rsplit(".", 1)[-1] if metric.key else ""
+    return metric.family == "spikes" and field in _SPIKE_DIVERGING_FIELDS
+
+
+_FAMILY_ORDER = (
+    "numerical",
+    "quantiles",
+    "tails",
+    "asymmetry",
+    "spikes",
+    "groups",
+    "categorical",
+    "pairs",
+    "copies",
+    "grids",
+)
+_FAMILY_TITLES = {
+    "numerical": "Column shape gaps",
+    "quantiles": "Percentile gaps",
+    "tails": "Tail share gaps",
+    "asymmetry": "Asymmetry gaps",
+    "spikes": "Spike atoms: frequency, retention, near-spike, and leakage",
+    "groups": "Conditional group gaps",
+    "categorical": "Category gaps",
+    "pairs": "Pair association gaps",
+    "copies": "Copy-rate gaps",
+    "grids": "Grid gaps",
+}
+
+
+def _gap_plot_sections(
+    gaps: list[tuple[_Metric, _ModelGap | None]],
+    names: list[str],
+    total: int,
+) -> list[_Section]:
+    """Keep related diagnostics together; do not scatter a spike family by effect size."""
+    by_family: dict[str, list[tuple[_Metric, _ModelGap | None]]] = {}
+    for item in gaps:
+        if _spike_fold_metric(item[0]):
+            continue
+        by_family.setdefault(item[0].family or "other", []).append(item)
+    caveat = "Dots: fold averages. Spike mass/near-spike/retention: see fidelity pages."
+    sections = []
+    seen = set()
+    for family in [*_FAMILY_ORDER, *sorted(by_family)]:
+        if family in seen or family not in by_family:
+            continue
+        seen.add(family)
+        items = by_family[family]
+        if family == "spikes":
+            items = sorted(
+                items,
+                key=lambda item: (
+                    item[0].bundle,
+                    SPIKE_FIELD_ORDER.get(item[0].key.rsplit(".", 1)[-1], 99),
+                    item[0].name,
+                ),
+            )
+        if not items:
+            continue
+        # Other families keep the difference ranking from ``_ordered``.
+        title = _FAMILY_TITLES.get(family, f"{label(family)} gaps")
+        if family == "spikes":
+            title = "Spike leakage and remaining atom diagnostics"
+        sections.append(_Section(title, names, _charts(items, total), caveat))
+    return sections
+
+
 def _paired_section(
-    report: CrossValidationReport, scores: list[tuple[_Metric, _ModelGap | None]],
-    other: str, baseline: str, notes: list[str],
+    report: CrossValidationReport,
+    scores: list[tuple[_Metric, _ModelGap | None]],
+    other: str,
+    baseline: str,
+    notes: list[str],
 ) -> _Section:
-    """Per-split differences in each overall score, in the order of the score plots."""
+    """Per-split paired slopes for each overall score, in the order of the score plots."""
     differences = report.paired(baseline)
     by_label = {
-        label(name): rows for name, rows in
-        differences.loc[differences["generator"] == other].groupby("metric", sort=False)
+        label(name): rows
+        for name, rows in differences.loc[differences["generator"] == other].groupby("metric", sort=False)
     }
     charts = []
     for metric, _ in scores:
-        points = by_label[metric.name]
+        points = by_label.get(metric.name)
+        if points is None or points.empty:
+            continue
         if points["error_delta"].isna().all():
             continue
         if all_ideal(points["error_delta"], 0.0):
@@ -394,23 +596,31 @@ def _paired_section(
             continue
         typical = metric.errors.loc[metric.errors["generator"].isin([other, baseline]), "value"]
         typical = typical[np.isfinite(typical)]
-        charts.append(Chart(
-            metric.name,
-            f"Error of {other} minus error of {baseline}, for each split.\n"
-            f"Below 0: {other} did better. Above 0: {baseline} did better",
-            points.assign(value=points["error_delta"]),
-            # The baseline is the zero line, so name the line after it.
-            line=Line("Same as\n" + "\n".join(wrap(baseline, 11)), 0.0, measured=False),
-            scale="signed", paired=True,
-            min_span=_PAIRED_SPAN * max(
-                float(typical.mean()) if len(typical) else 0.0, metric.chart.min_span),
-        ))
+        charts.append(
+            Chart(
+                metric.chart.title,
+                f"Each line is one split. Left: {baseline}. Right: {other}.",
+                points[["generator", "repeat", "fold", "value", "baseline_value", "error_delta"]],
+                scale="data",
+                paired=True,
+                baseline=baseline,
+                min_span=_PAIRED_SPAN
+                * max(float(typical.mean()) if len(typical) else 0.0, metric.chart.min_span),
+            )
+        )
     return _Section(f"{other} compared with {baseline}", [other], charts)
 
 
 def _summary_figure(
-    title: str, subject: str, header: str, ranked: list[tuple[_Metric, _ModelGap]],
-    identical: int, names: list[str], models: list[str], colors: dict[str, str], total: int,
+    title: str,
+    subject: str,
+    header: str,
+    ranked: list[tuple[_Metric, _ModelGap]],
+    identical: int,
+    names: list[str],
+    models: list[str],
+    colors: dict[str, str],
+    total: int,
 ):
     """A table of one kind of metric, sorted by percentage difference."""
     _, figure_type = require_matplotlib()
@@ -426,35 +636,40 @@ def _summary_figure(
     def write(x, y, text, **options):
         figure.text(x, y, text, **{"fontsize": 8.5, "color": INK, "va": "center", **options})
 
-    left = across(.04)
-    write(left, .945, title, fontsize=20, weight="bold")
-    write(left, .898, subject, fontsize=12, weight="bold")
-    write(left, .852, header, fontsize=9, color=MUTED, linespacing=1.5)
+    left = across(0.04)
+    write(left, 0.975, title, fontsize=9, color=MUTED)
+    write(left, 0.93, subject, fontsize=17, weight="bold")
+    write(left, 0.86, header, fontsize=9, color=MUTED, linespacing=1.5)
     shown = ranked[:_SUMMARY_ROWS]
     if not shown:
-        write(left, .797, "These give the same result on every measure.", fontsize=10, weight="bold")
+        write(left, 0.797, "These give the same result on every measure.", fontsize=10, weight="bold")
 
-    spacing = (extra + .2 * base) / max(1, len(names) - 1)
-    columns = [(.45 * base + spacing * index) / width for index in range(len(names))]
-    top = .74
-    write(across(.36), top + .047, "Average error, with test splits won in brackets",
-          fontsize=8.5, color=MUTED)
+    spacing = (extra + 0.2 * base) / max(1, len(names) - 1)
+    columns = [(0.45 * base + spacing * index) / width for index in range(len(names))]
+    top = 0.74
+    write(
+        across(0.36),
+        top + 0.047,
+        "Average error, with test splits won in brackets",
+        fontsize=8.5,
+        color=MUTED,
+    )
     write(left, top, "Measure", weight="bold")
     for x, name in zip(columns, names, strict=True):
         shade = colors[name] if name in models else MUTED
         heading = "\n".join(wrap(name, 13)) + ("" if name in models else "\n(reference)")
         write(x, top, heading, ha="right", weight="bold", color=shade)
-    winner_x, difference_x, percent_x = (
-        across(x, after_series=True) for x in (.69, .865, .945))
+    winner_x, difference_x, percent_x = (across(x, after_series=True) for x in (0.69, 0.865, 0.945))
     write(winner_x, top, "Lower average\nerror", weight="bold")
     write(difference_x, top, "Error\ndifference", ha="right", weight="bold")
     write(percent_x, top, "Lower\nerror by", ha="right", weight="bold")
 
     for row, (metric, gap) in enumerate(shown):
-        y = .683 - row * .039
+        y = 0.683 - row * 0.039
         used = f" [{gap.splits}/{total} splits]" if gap.splits < total else ""
         room = 56 - len(used)
-        name_text = (metric.name if len(metric.name) <= room else metric.name[:room - 1] + "…") + used
+        shown_name = metric.chart.title
+        name_text = (shown_name if len(shown_name) <= room else shown_name[: room - 1] + "…") + used
         write(left, y, name_text)
         texts = {
             name: "none" if np.isnan(gap.errors.get(name, np.nan)) else f"{gap.errors[name]:.3g}"
@@ -469,8 +684,13 @@ def _summary_figure(
         if gap.negligible:
             write(winner_x, y, "under your limit", color=MUTED)
         else:
-            write(winner_x, y, "about equal" if tie else gap.better,
-                  weight="normal" if tie else "bold", color=MUTED if tie else colors[gap.better])
+            write(
+                winner_x,
+                y,
+                "about equal" if tie else gap.better,
+                weight="normal" if tie else "bold",
+                color=MUTED if tie else colors[gap.better],
+            )
         write(difference_x, y, "no result" if gap.missing else f"{gap.difference:.2g}", ha="right")
         write(percent_x, y, gap.percent_text(), ha="right")
 
@@ -491,12 +711,13 @@ def _summary_figure(
     if identical:
         foot.append(f"Identical results, not listed: {identical}.")
     for index, line in enumerate(foot):
-        write(left, .105 - index * .022, line, fontsize=8, color=MUTED)
+        write(left, 0.105 - index * 0.022, line, fontsize=8, color=MUTED)
     return figure
 
 
 def _check_limits(
-    negligible: Mapping[str, float] | None, report: CrossValidationReport,
+    negligible: Mapping[str, float] | None,
+    report: CrossValidationReport,
 ) -> Mapping[str, float]:
     """Reject misspelled measures, which would otherwise be silently ignored."""
     limits = dict(negligible or {})
@@ -520,7 +741,9 @@ def _check_limits(
 
 
 def _check_comparisons(
-    comparisons: Mapping[str, Sequence[str]] | None, names: list[str], references: Sequence[str],
+    comparisons: Mapping[str, Sequence[str]] | None,
+    names: list[str],
+    references: Sequence[str],
     baseline: str | None,
 ) -> list[tuple[str, list[str], str | None]]:
     """Return ``(heading, compared series, baseline)`` for each question asked."""
@@ -576,8 +799,11 @@ def write_cross_validation_report(
     Asking many questions makes it more likely that some difference looks large
     by chance.
 
-    The report also plots each column's target and generated distributions, drawn
-    over each other with all splits and runs pooled, after the summary tables.
+    The report leads with spike findings (when large), a two-model relative
+    error page that replaces overall-score fold grids, summary tables (without
+    spike mass/smear rows already shown as findings/fidelity), pooled ECDFs with
+    signed CDF differences, point-mass fidelity bars, zoomed CDFs for surfaced
+    atoms, then paired slope pages and remaining non-spike gap panels.
 
     The first pages are two tables, one for overall scores and one for detailed
     gaps. The error of a series is its distance from the ideal value. Each row
@@ -599,13 +825,13 @@ def write_cross_validation_report(
     follow the same order. Default y-axis ranges depend on what each measure is,
     and affect only how it is drawn.
 
-    Small dots are single folds, averaged over generator seeds, and the diamond
-    is their mean. There are no error bars: folds reuse rows, so a bar would be
-    easy to read as an uncertainty range. Set ``baseline`` to add per-fold
-    differences in the overall scores from that series. Raw generated values are
-    left out, since each fold has its own target. ``skip_perfect`` omits plots
-    that are ideal in every fold and run. ``preview_path`` also saves the first
-    page as an image.
+    Small dots are single folds, averaged over generator seeds, and a short
+    horizontal mark is their mean. There are no error bars: folds reuse rows, so
+    a bar would be easy to read as an uncertainty range. Set ``baseline`` to add
+    per-fold differences in the overall scores from that series. Raw generated
+    values are left out, since each fold has its own target. ``skip_perfect``
+    omits plots that are ideal in every fold and run. ``preview_path`` also saves
+    the first page as an image.
     """
     pdf_pages, _ = require_matplotlib()
     everything = list(next(iter(report.folds.values())).reports)
@@ -615,7 +841,7 @@ def write_cross_validation_report(
     # A series keeps its colour on every page.
     colors = {name: COLORS[index % len(COLORS)] for index, name in enumerate(everything)}
     header = _header(report)
-    notes: list[str] = []
+    notes: list[tuple[str, list[str]]] = []
     destination = Path(path)
     with pdf_pages(destination, metadata={"Title": title}) as pdf:
         pages = []
@@ -625,29 +851,112 @@ def write_cross_validation_report(
                 # List the series as the caller did, so the baseline comes first.
                 names = [*models, *(name for name in everything if name in references)]
             pages += _write_question(
-                pdf, report, title, heading, header, names, models, base, colors,
-                notes, skip_perfect, limits,
+                pdf,
+                report,
+                title,
+                heading,
+                header,
+                names,
+                models,
+                base,
+                colors,
+                notes,
+                skip_perfect,
+                limits,
             )
         if preview_path is not None and pages:
             pages[0].savefig(preview_path, dpi=108, facecolor=PAPER)
-        write_note_pages(pdf, list(dict.fromkeys(notes)))
+        write_note_pages(pdf, notes, report=title)
     return destination
 
 
+def _relative_metric_rows(
+    scores: list[tuple[_Metric, _ModelGap | None]],
+    left: str,
+    right: str,
+) -> tuple[list[str], list[float], list[float]]:
+    """Up to eight comparable metrics for the two-model relative chart."""
+    metrics: list[str] = []
+    left_vals: list[float] = []
+    right_vals: list[float] = []
+    for metric, gap in scores:
+        if gap is None or not metric.summarize or gap.identical:
+            continue
+        if left not in gap.errors or right not in gap.errors:
+            continue
+        a, b = gap.errors[left], gap.errors[right]
+        if not (np.isfinite(a) and np.isfinite(b)):
+            continue
+        # chart.title keeps the ↓/↑ direction marker from score_title.
+        metrics.append(metric.chart.title)
+        left_vals.append(float(a))
+        right_vals.append(float(b))
+        if len(metrics) >= 8:
+            break
+    return metrics, left_vals, right_vals
+
+
+def _write_summary_table_pages(
+    pdf,
+    report_title: str,
+    subject: str,
+    header: str,
+    scores: list[tuple[_Metric, _ModelGap | None]],
+    gaps: list[tuple[_Metric, _ModelGap | None]],
+    names: list[str],
+    models: list[str],
+    colors: Mapping[str, str],
+    total: int,
+) -> list:
+    """Lowercase table pages; kept distinct from PAGE_OVERALL fold grids."""
+    pages = []
+    for kind, ordered in (("overall scores", scores), ("detailed gaps", gaps)):
+        listed = [item for item in ordered if item[1] and item[0].summarize]
+        if not listed:
+            continue
+        ranked = [item for item in listed if not item[1].identical]
+        summary = _summary_figure(
+            report_title,
+            f"{subject}: {kind}",
+            header,
+            ranked,
+            len(listed) - len(ranked),
+            names,
+            models,
+            colors,
+            total,
+        )
+        pdf.savefig(summary)
+        pages.append(summary)
+    return pages
+
+
 def _write_question(
-    pdf, report: CrossValidationReport, title: str, heading: str, header: str,
-    names: list[str], models: list[str], baseline: str | None,
-    colors: dict[str, str], notes: list[str], skip_perfect: bool, limits: Mapping[str, float],
+    pdf,
+    report: CrossValidationReport,
+    title: str,
+    heading: str,
+    header: str,
+    names: list[str],
+    models: list[str],
+    baseline: str | None,
+    colors: dict[str, str],
+    notes: list[tuple[str, list[str]]],
+    skip_perfect: bool,
+    limits: Mapping[str, float],
 ) -> list:
     """The summary page and plots for one comparison."""
     found: list[str] = []
+
     def with_limits(metrics: list[_Metric]) -> list[_Metric]:
         return [replace(metric, limit=limits.get(metric.key, 0.0)) for metric in metrics]
 
     scores = _ordered(with_limits(_score_metrics(report, names, found, skip_perfect)), models)
     gaps = _ordered(with_limits(_gap_metrics(report, names, found, skip_perfect)), models)
     total = len(report.folds)
-    sections = [_Section("Overall scores", names, _charts(scores, total))]
+    sections: list[_Section] = []
+    if uses_overall_score_folds(len(models)):
+        sections.append(_Section(PAGE_OVERALL, names, _charts(scores, total)))
     if baseline is not None:
         if all(fold.coverage is not None for fold in report.folds.values()):
             coverage = report.paired_coverage(baseline)
@@ -655,46 +964,108 @@ def _write_question(
                 columns={"generator": "_generator", "seed": "_seed"},
             )
             special_detail_notes("matched_metric_coverage", coverage, found)
-        # Each pair gets its own axes, so a large difference cannot flatten a small one.
         sections += [
-            _paired_section(report, scores, other, baseline, found)
-            for other in models if other != baseline
+            _paired_section(report, scores, other, baseline, found) for other in models if other != baseline
         ]
-    sections.append(_Section(
-        "Detailed gaps between generated and target data", names, _charts(gaps, total),
-        "Dots average signed gaps over runs. Errors and wins use each run's distance from perfect.",
-    ))
+    sections += _gap_plot_sections(gaps, names, total)
     prefix = f"{heading}: " if heading else ""
-    notes.extend(prefix + note for note in found)
+    if found:
+        notes.append((heading, list(dict.fromkeys(found))))
 
     pages = []
-    if len(models) > 1:
-        subject = heading or "Where the models differ most"
-        # One table per kind, so overall scores are not mixed with detailed gaps.
-        for kind, ordered in (("overall scores", scores), ("detailed gaps", gaps)):
-            listed = [item for item in ordered if item[1] and item[0].summarize]
-            if not listed:
-                continue
-            ranked = [item for item in listed if not item[1].identical]
-            summary = _summary_figure(
-                title, f"{subject}: {kind}", header, ranked, len(listed) - len(ranked),
-                names, models, colors, total,
-            )
-            pdf.savefig(summary)
-            pages.append(summary)
-    legend = _legend(report)
+    subject = heading or PAGE_DEFAULT
     width = max(11.7, 2.2 * len(names))
+    spike_details = pooled_spike_details(report, models)
+    findings = spike_findings(spike_details, models)
+    has_spike_details = not spike_details.empty and bool(spike_details["_generator"].isin(models).any())
+    legend = _legend(report)
     tables = pooled_tables(list(report.folds.values()), names, report.target_label)
-    pages += write_distribution_pages(
-        pdf, title,
-        f"{prefix}Distributions of each column\n{header}\n"
-        f"All splits and runs are pooled here, while scores are computed split by split. "
-        f"Black: {report.target_label.lower()}.",
-        tables, colors, width,
-    )
+
+    def titled(page: str) -> str:
+        return page_title(prefix, page)
+
+    def write_relative() -> list:
+        left, right = models[0], models[1]
+        metrics, left_vals, right_vals = _relative_metric_rows(scores, left, right)
+        return write_relative_pages(
+            pdf,
+            title,
+            titled(PAGE_RELATIVE),
+            f"{header}\n{left} vs {right}.",
+            metrics,
+            left,
+            right,
+            left_vals,
+            right_vals,
+            colors,
+            width,
+        )
+
+    writers = {
+        PAGE_FINDINGS: lambda: write_findings_pages(
+            pdf,
+            title,
+            titled(PAGE_FINDINGS),
+            header,
+            findings,
+            colors,
+            baseline=baseline,
+            width=width,
+        ),
+        PAGE_RELATIVE: write_relative,
+        PAGE_TABLES: lambda: _write_summary_table_pages(
+            pdf, title, subject, header, scores, gaps, names, models, colors, total
+        ),
+        PAGE_DISTRIBUTIONS: lambda: write_distribution_pages(
+            pdf,
+            title,
+            titled(PAGE_DISTRIBUTIONS),
+            f"{header}\n"
+            f"All splits and runs are pooled here, while scores are computed split by split. "
+            f"Black: {report.target_label.lower()}. Top: ECDF. Bottom: signed CDF difference.",
+            tables,
+            colors,
+            width,
+        ),
+        PAGE_FIDELITY: lambda: write_spike_fidelity_pages(
+            pdf,
+            title,
+            titled(PAGE_FIDELITY),
+            f"{header}\nSigned exact-mass and near-spike gaps by atom "
+            "(replaces separate mass/retention/near-spike fold panels).",
+            spike_details,
+            models,
+            colors,
+            width,
+        ),
+        PAGE_ZOOM: lambda: write_spike_zoom_pages(
+            pdf,
+            title,
+            titled(PAGE_ZOOM),
+            f"{header}\n"
+            f"Zoomed to surfaced atoms. Black: {report.target_label.lower()}. "
+            "Lower panel: generated CDF minus target.",
+            findings,
+            tables,
+            colors,
+            width,
+        ),
+    }
+    for page in question_page_order(
+        n_models=len(models),
+        has_findings=bool(findings),
+        has_spike_details=has_spike_details,
+    ):
+        pages += writers[page]()
+
     for section in sections:
+        if not section.charts:
+            continue
         pages += write_grid_pages(
-            pdf, title, "\n".join(filter(None, (prefix + section.title, header, legend, section.caveat))),
+            pdf,
+            title,
+            page_title(prefix, section.title),
+            "\n".join(filter(None, (header, legend, section.caveat))),
             section.charts,
             lambda ax, chart, series=section.series: _plot_folds(ax, chart, series, colors),
             width,

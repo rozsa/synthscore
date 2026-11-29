@@ -1,0 +1,14 @@
+{
+  "marginal.num_ks": {
+    "tabgeneval_complement": 0.05208333333333337,
+    "synthscore": 0.05208333333333337
+  },
+  "marginal.cat_tvd": {
+    "tabgeneval_complement": 0.01041666666666674,
+    "synthscore": 0.010416666666666685
+  },
+  "joint.pair_tvd": {
+    "tabgeneval_complement": 0.04999999999999993,
+    "synthscore": 0.049999999999999975
+  }
+}

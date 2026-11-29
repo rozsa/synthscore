@@ -14,6 +14,60 @@ pip install -e . "sdmetrics==0.33.1"
 python benchmarks/compare_sdmetrics.py
 ```
 
+## 2026-11-29 follow-up
+
+The original script still reproduces the tables below with SDMetrics 0.33.1.
+Its `sdmetrics.reports.single_table` imports are deprecated. The current
+`sdmetrics.reports` API accepts a dictionary of named tables and metadata in
+the corresponding multi-table format. We reran the all-missing and affine-shift
+fixtures through this unified API. [Quality Report API](https://docs.sdv.dev/sdmetrics/data-metrics/quality/quality-report-api.md)
+[Diagnostic Report API](https://docs.sdv.dev/sdmetrics/data-metrics/diagnostic/diagnostic-report-api.md)
+
+- Setting all of `x` to missing still gives the unified Quality Report an
+  overall score of **1.000**. The per-column details expose the undefined KS
+  score. The Diagnostic Report gives **0.800** for Data Validity and **1.000**
+  for Data Structure. Standalone `MissingValueSimilarity` for `x` is **0.000**,
+  the complement of its absolute missing-rate gap. In SynthScore with
+  `coverage=True`, both KS and normalized Wasserstein report **2/3** applicable
+  numeric columns scored and one with insufficient synthetic support.
+  [MissingValueSimilarity](https://docs.sdv.dev/sdmetrics/data-metrics/quality/missingvaluesimilarity)
+- After `z → 3z+10`, the unified report still scores both eligible mixed pairs
+  **1.000**. The existing script's standalone `ContingencySimilarity` with
+  shared continuous bins gives **0.028** and **0.038**. Use a shared partition
+  when the question concerns joint fidelity in the original units.
+  [ContingencySimilarity](https://docs.sdv.dev/sdmetrics/data-metrics/quality/contingencysimilarity)
+
+| Question | SDMetrics / SDV | SynthScore |
+|---|---|---|
+| Does the sample satisfy structural requirements? | The Diagnostic Report checks schema, value and key validity, relationship integrity, and supplied constraints. [Diagnostic Report](https://docs.sdv.dev/sdmetrics/data-metrics/diagnostic/diagnostic-report-api.md) | A numeric/categorical single-table schema, plus grid, atom and reference-boundary diagnostics. |
+| Which discrepancy caused a low score? | Quality properties, per-column and per-pair detail, and interactive distribution plots. [Visualization utilities](https://docs.sdv.dev/sdmetrics/getting-started/visualization-utilities) | Signed contingency-cell contributions reconstruct atom-aware binned TVD. Empirical rank-region contributions reconstruct Wasserstein distance. Reference fit and permutation assumptions are explicit. |
+| Which generator is better on matched runs? | The documented report evaluates one real/synthetic comparison and exposes detail rows for custom aggregation. [Quality Report API](https://docs.sdv.dev/sdmetrics/data-metrics/quality/quality-report-api.md) | Saved-run and CV comparison APIs carry real-applicable, valid and matched counts for marginal and conditional details. Legacy score views remain available. |
+| Can the tool generate or evaluate conditional rows? | SDV generates rows from specified conditions. SDMetrics provides downstream utility metrics. [SDV conditional sampling](https://docs.sdv.dev/sdv/sampling/conditional/single-table) [SDMetrics ML efficacy](https://docs.sdv.dev/sdmetrics/data-metrics/metrics-in-beta/ml-efficacy-single-table) | Evaluates saved conditional samples, including within-group distribution comparisons and per-input fair CRPS for numeric targets. |
+| Does the generator reproduce training records? | NewRowSynthesis uses a configurable numeric tolerance. DCROverfittingProtection compares closeness to training and validation. DisclosureProtection uses an attribute-inference model. [NewRowSynthesis](https://docs.sdv.dev/sdmetrics/data-metrics/metrics-in-beta/newrowsynthesis) [DCROverfittingProtection](https://docs.sdv.dev/sdmetrics/data-metrics/privacy/dcroverfittingprotection) [DisclosureProtection](https://docs.sdv.dev/sdmetrics/data-metrics/privacy/disclosureprotection) | Exact copies are defined after schema normalization. Exact and near-copy rates use a holdout adjustment. A copy diagnostic does not establish privacy. |
+
+SDMetrics' standalone `CorrelationSimilarity` can use Spearman and returns
+`1 − |rho_synthetic − rho_real| / 2`. On identical valid rows and pairs,
+twice its complement is the per-pair error that SynthScore aggregates.
+Standalone `ContingencySimilarity` already supports real-fitted shared
+bin edges. SynthScore adds an integrated independent reference, reference
+quantiles, exact atom cells, and signed contributions. The partitioned
+joint distance can increase because of marginal or dependence changes.
+[CorrelationSimilarity](https://docs.sdv.dev/sdmetrics/data-metrics/quality/correlationsimilarity)
+[Shared-bin source in SDMetrics 0.33.1](https://github.com/sdv-dev/SDMetrics/blob/319fbaa106ecc75c61bb146ee2ee6611d5fb81fd/sdmetrics/utils.py#L131)
+
+SDMetrics offers an experimental categorical chi-square test. SynthScore's
+fixed-reference pair permutation test answers a different question about
+the distribution on a fitted partition. It requires exchangeable pooled
+evaluation rows and returns unadjusted per-pair p-values. Its separate
+real-reference bootstrap bands are descriptive, especially with sparse bins.
+[CSTest](https://docs.sdv.dev/sdmetrics/data-metrics/metrics-in-beta/cstest)
+
+SDV supplies synthesizers, metadata, constraints and sampling for single-table,
+relational and sequential data. SynthScore evaluates generated samples from any
+model within its single-table schema. Its calibration and localization APIs
+are opt-in, and its geometry checks are currently a simulator benchmark.
+[SDV overview](https://docs.sdv.dev/sdv)
+
 ## Metrics with the same calculation
 
 For the cases printed by the script, subtracting the SDMetrics score from 1
