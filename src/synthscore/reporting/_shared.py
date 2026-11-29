@@ -151,7 +151,8 @@ SCORE_MEANINGS = {
     "near_excess": "Extra rows very close to training rows, compared with held-out rows",
 }
 
-_LOWER = Field("Lower is better")
+_DIRECTION_ARROW = {"lower": "↓", "higher": "↑"}
+_LOWER = Field(_DIRECTION_ARROW["lower"])
 _SIGNED = Field("Closer to zero is better", scale="signed", show_ideal=True)
 # A position on the data's own axis, where zero has no special meaning. Spreads
 # count too, because a zero baseline would flatten their holdout comparison.
@@ -168,7 +169,7 @@ FIELDS = {
         "gap", "mass_gap", "smear_gap", "leakage_gap", "log_std_ratio",
         "median_gap", "lower_tail_gap", "upper_tail_gap",
     ), _SIGNED),
-    "coverage": Field("Higher is better", ideal=1.0),
+    "coverage": Field(_DIRECTION_ARROW["higher"], ideal=1.0),
     "retention": Field("Closer to 1 is better", ideal=1.0, scale="ratio", show_ideal=True),
     # Positions without a generated and holdout pair.
     **dict.fromkeys((
@@ -235,7 +236,11 @@ _GAP_TITLES = {"quantiles": "Percentile Gap", "tails": "Tail Share Gap"}
 def field_title(table: str, field: str, target: str = "holdout") -> str:
     if field == "gap":
         return _GAP_TITLES.get(table, f"{label(table)} Gap")
-    return label(field, target)
+    if (table, field) == ("pairs", "abs_diff"):
+        return f"Association Gap ({_DIRECTION_ARROW['lower']})"
+    title = label(field, target)
+    arrow = field_spec(field, table).judgement
+    return f"{title} ({arrow})" if arrow in _DIRECTION_ARROW.values() else title
 
 
 def _percentile(level: float) -> str:
@@ -250,6 +255,9 @@ def _percentile(level: float) -> str:
 
 def row_context(table: str, key: object) -> str:
     """Say in words which column, value or percentile a diagnostic row is about."""
+    if table == "groups":
+        numerical, categorical, category = key
+        return f"{numerical} where {categorical} = {category}"
     if table == "spikes":
         column, atom = key
         return f"{column} exactly {atom:,.6g}"
@@ -265,12 +273,14 @@ def row_context(table: str, key: object) -> str:
 
 def field_note(context: str, field: str, spec: Field) -> str:
     """What a diagnostic plot is about, and how to read it."""
-    if spec.judgement is None:
+    if spec.judgement is None or (spec.judgement in _DIRECTION_ARROW.values() and field != "abs_diff"):
         return context
     if field == "retention":
         reading = "Share kept, compared with the target: 1 is perfect"
     elif field == "log_std_ratio":
         reading = "0 is perfect. Above: spread too wide. Below: too narrow"
+    elif field == "abs_diff":
+        reading = "Absolute difference between the two association values"
     elif spec.show_ideal:
         reading = f"{spec.ideal:g} is perfect. Above: generated too high. Below: too low"
     else:
@@ -278,10 +288,14 @@ def field_note(context: str, field: str, spec: Field) -> str:
     return f"{context}. {reading}"
 
 
-def score_note(name: str, better: str) -> str:
-    """What an overall score measures, and which direction is better."""
+def score_title(name: str, direction: str) -> str:
+    return f"{label(name)} ({_DIRECTION_ARROW[direction]})"
+
+
+def score_note(name: str, *, caveat: str = "") -> str:
+    """What an overall score measures."""
     meaning = SCORE_MEANINGS.get(name.rsplit(".", 1)[-1].removesuffix("_strong"))
-    return "\n".join(filter(None, (meaning, better)))
+    return "\n".join(filter(None, (meaning, caveat)))
 
 
 def set_y_scale(

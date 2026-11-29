@@ -40,7 +40,11 @@ def test_missing_observations_keep_legacy_scores_and_coverage(tmp_path):
     assert other.n_applicable == 4 and other.n_valid == other.n_matched == 1
     assert other.n_baseline_valid == 4
     notes = []
-    list(_sections(report, notes, skip_perfect=False))
+    charts = [chart for _, section in _sections(report, notes, skip_perfect=False) for chart in section]
+    assert any(chart.title == "Association Gap (↓)" for chart in charts)
+    assert any(chart.title.endswith("(↑)") for chart in charts)
+    assert all("↓" not in chart.note and "↑" not in chart.note for chart in charts)
+    assert all(chart.title not in {"Defined Abs Diff", "Legacy Abs Diff"} for chart in charts)
     assert "missing · marginal.num_wasserstein · 1/2" in notes
     assert "missing vs base · conditional.ks · 1/4" in notes
     assert reporting.write_comparison_report(report, tmp_path / "coverage.pdf").exists()

@@ -64,7 +64,7 @@ def test_skip_perfect_omits_ideal_plots_in_every_section():
 
 def test_group_iqr_gap_is_signed():
     assert field_spec("iqr_gap", "groups").judgement == "Closer to zero is better"
-    assert field_spec("iqr_gap", "numerical").judgement == "Lower is better"
+    assert field_spec("iqr_gap", "numerical").judgement == "↓"
 
 
 def _spike_charts(real_mass, synth_mass, **extra):
@@ -272,6 +272,7 @@ def test_ticks_stop_at_the_largest_possible_value():
     ("quantiles", ("payout", 0.01), "payout, 1st percentile"),
     ("quantiles", ("payout", 0.95), "payout, 95th percentile"),
     ("tails", ("payout", "upper", 0.99), "payout, share above the training 99th percentile"),
+    ("groups", ("amount", "group", "B"), "amount where group = B"),
     ("asymmetry", "payout", "payout"),
 ])
 def test_gaps_are_described_in_words(table, key, text):
@@ -340,11 +341,11 @@ def test_a_ratio_axis_does_not_extend_below_zero():
 
 def test_win_counts_sit_under_their_names_without_repeating_them():
     gap = _model_gap(_errors(a=[1.0, 1.0], b=[2.0, 2.0]), ["a", "b"])
-    chart = Chart("t", "Lower is better", _errors(a=[1.0, 1.0], b=[2.0, 2.0]))
+    chart = Chart("t", "↓", _errors(a=[1.0, 1.0], b=[2.0, 2.0]))
     [shown] = _charts([(_Metric(chart, chart.data, "t"), gap)], total=2)
     assert shown.wins == {"a": 2, "b": 0}
     # With no ties the note gains nothing.
-    assert shown.note == "Lower is better"
+    assert shown.note == "↓"
     figure = pytest.importorskip("matplotlib.figure")
     ax = figure.Figure().add_subplot()
     _plot_folds(ax, shown, ["a", "b"], {"a": "C0", "b": "C1"})
@@ -389,7 +390,7 @@ def test_a_split_no_model_can_be_scored_on_does_not_hide_a_difference():
     assert gap.errors == {"a": 1.0, "b": 9.0, "truth": 0.5}
     assert (gap.better, gap.wins, gap.losses, gap.folds, gap.splits) == ("a", 2, 0, 2, 2)
     assert gap.percent == pytest.approx(8 / 9)
-    chart = Chart("t", "Lower is better", errors)
+    chart = Chart("t", "↓", errors)
     [(metric, found)] = _ordered([_Metric(chart, errors, "t")], ["a", "b"])
     assert sorted(metric.chart.data["fold"].unique()) == [1, 2]
     [shown] = _charts([(metric, found)], total=3)
@@ -439,7 +440,7 @@ def test_both_reports_describe_the_same_measures_in_the_same_words(tmp_path):
 
     one = notes_by_title(ss.reporting.write_comparison_report, single)
     many = notes_by_title(ss.reporting.write_cross_validation_report, across_splits)
-    for title in ("Numeric KS Distance", "Percentile Gap", "Asymmetry Gap"):
+    for title in ("Numeric KS Distance (↓)", "Percentile Gap", "Asymmetry Gap"):
         # Cross-validation may add a line about the split, so compare the shared start.
         assert title in one and title in many
         assert many[title].startswith(one[title][:40]), (one[title], many[title])
@@ -518,6 +519,13 @@ def test_reports_keep_the_rows_behind_their_distributions():
     assert pooled_tables([replace(report, target_data=None)], ["a"], "Observed holdout") == {}
 
 
+def test_missing_note_explains_absent_line():
+    from synthscore.reporting._distributions import _missing_note
+
+    tables = {"Baseline": pd.DataFrame({"x": [1, 2]}), "Model C": pd.DataFrame({"x": [np.nan]})}
+    assert _missing_note(tables, "x") == "No line for Model C: all values are missing."
+
+
 def test_the_cumulative_curve_shows_a_repeated_value_as_a_jump():
     values = np.r_[np.zeros(40), np.linspace(1, 2, 59), 1000.0]
     x, y = cumulative_curve(values, -1.0, 2000.0)
@@ -566,4 +574,7 @@ def test_reports_draw_one_overlay_per_column(tmp_path):
         PdfPages.savefig = original
     assert set(drawn) == {"y", "c"}
     assert all(legend == ["Observed holdout", "a"] for legend, _ in drawn.values())
-    assert "Missing, not drawn: Observed holdout 0.0%, a 10.0%" in " ".join(drawn["y"][1].split())
+    note = " ".join(drawn["y"][1].split())
+    assert "Each line shows the share of recorded values at or below each point." in note
+    assert "Missing values: a 10.0%." in note
+    assert "Observed holdout 0.0%" not in note

@@ -33,6 +33,7 @@ from ._shared import (
     row_context,
     score_note,
     score_span,
+    score_title,
     set_y_scale,
     special_detail_notes,
     style_axis,
@@ -294,11 +295,11 @@ def _score_metrics(
         elif skip_perfect and all_ideal(points["value"], score.ideal):
             notes.append(f"Overall scores / {label(name)}: perfect on every split")
         else:
-            better = f"{score.better.title()} is better"
-            if name in _SCORE_CAVEATS:
-                better += f". {_SCORE_CAVEATS[name]}"
-            note = score_note(name, better)
-            chart = Chart(label(name), note, points, min_span=score_span(name), highest=score.bounds[1])
+            note = score_note(name, caveat=_SCORE_CAVEATS.get(name, ""))
+            chart = Chart(
+                score_title(name, score.better), note, points,
+                min_span=score_span(name), highest=score.bounds[1],
+            )
             metrics.append(_Metric(chart, _distance(points, score.ideal), label(name), key=name))
     return metrics
 

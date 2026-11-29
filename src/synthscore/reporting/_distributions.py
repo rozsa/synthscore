@@ -60,16 +60,19 @@ def category_shares(tables: Mapping[str, pd.DataFrame], column: str) -> pd.DataF
 
 
 def _missing_note(tables: Mapping[str, pd.DataFrame], column: str) -> str:
-    missing = {name: table[column].isna().mean() for name, table in tables.items()}
-    if not any(missing.values()):
-        return ""
-    return "Missing, not drawn: " + ", ".join(f"{name} {share:.1%}" for name, share in missing.items())
+    shares = {name: table[column].isna().mean() for name, table in tables.items()}
+    partial = [f"{name} {share:.1%}" for name, share in shares.items() if 0 < share < 1]
+    notes = ["Missing values: " + ", ".join(partial) + "."] if partial else []
+    notes.extend(
+        f"No line for {name}: all values are missing." for name, share in shares.items() if share == 1
+    )
+    return "\n".join(notes)
 
 
 def _plot_numbers(ax, column: str, tables: Mapping[str, pd.DataFrame], styles: Mapping) -> None:
     observed = {name: table[column].dropna().to_numpy() for name, table in tables.items()}
     note = "\n".join(filter(None, (
-        "Share of rows at or below each value. A jump is a repeated value",
+        "Each line shows the share of recorded values at or below each point.",
         _missing_note(tables, column),
     )))
     style_axis(ax, column, note, None)

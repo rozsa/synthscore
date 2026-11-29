@@ -33,6 +33,7 @@ from ._shared import (
     row_context,
     score_note,
     score_span,
+    score_title,
     set_y_scale,
     special_detail_notes,
     style_axis,
@@ -93,9 +94,10 @@ def _score_charts(report: ComparisonReport, notes: list[str], skip_perfect: bool
         if skip_perfect and rows["n_undefined"].eq(0).all() and rows["worst"].eq(score.ideal).all():
             notes.append(f"Overall scores / {title}: perfect in every run.")
             continue
-        note = score_note(name, f"{score.better.title()} is better")
+        note = score_note(name)
         charts.append(Chart(
-            title, note, rows.set_index("generator"), min_span=score_span(name), highest=score.bounds[1],
+            score_title(name, score.better), note, rows.set_index("generator"),
+            min_span=score_span(name), highest=score.bounds[1],
         ))
     return charts
 
@@ -138,9 +140,16 @@ def _detail_charts(
     if name not in ROW_KEYS:
         raise ValueError(f"Unregistered diagnostic detail table: {name}")
     keys = ROW_KEYS[name]
+    if name == "pairs" and {"association_status", "abs_diff"} <= set(table.columns):
+        penalized = table["association_status"].eq("undefined_synth") & table["abs_diff"].notna()
+        if penalized.any():
+            notes.append("For some pairs, the report used zero for an undefined generated association.")
     for key, rows in table.groupby(keys if len(keys) > 1 else keys[0], dropna=False, sort=False):
         context = row_context(name, key)
-        fields = rows.columns.difference([*keys, "_generator"], sort=False)
+        excluded = [*keys, "_generator"]
+        if name == "pairs":
+            excluded.extend(["legacy_abs_diff", "defined_abs_diff"])
+        fields = rows.columns.difference(excluded, sort=False)
         # A shared holdout value becomes a line on the generated plot. A holdout
         # value that varies keeps its own plot.
         references = _holdout_references(rows, name, names)
