@@ -1,0 +1,232 @@
+"""Pairwise (second-order) dependence fidelity.
+
+Each pair type gets a dependence measure that suits its scales:
+
+=============  ====================================  ===========
+pair           measure                               range
+=============  ====================================  ===========
+num - num      Spearman rank correlation             [-1, 1]
+cat - cat      bias-corrected Cramér's V             [0, 1]
+num - cat      bias-adjusted correlation ratio eta   [0, 1]
+=============  ====================================  ===========
+
+None of these depends on how categories are labelled or ordered. That rules
+out rank or Pearson correlation on integer category codes, whose value changes
+under an arbitrary relabelling and is therefore not a property of the data.
+
+The three measures live on different scales, so they are reported separately
+and never pooled.
+
+All pairs vs strong pairs
+-------------------------
+Most column pairs in real tables are close to independent, so an average over
+all pairs can stay small even when every real dependence is lost. Each score is
+therefore also reported over *strong* pairs only (suffix ``_strong``): those
+whose absolute **real** association exceeds a per-measure threshold. Selection
+never looks at the synthetic table, so every generator compared against the same
+real table has the same eligible pairs. Read both: only the all-pairs score
+penalises dependence invented between unrelated columns. ``_strong`` scores are
+NaN when no pair qualifies; ``details["strong_summary"]`` says how many did.
+
+The default thresholds (0.3 for all three measures) are a convention of this
+library, not a statistical test. Because the three measures are on different
+scales, "0.3" does not mean equal strength across pair types. Selected pairs
+also tend to have an inflated association in the table used to select them, so a
+real-vs-holdout reference has a non-zero strong-pair error; report it.
+
+If the real association of a pair is defined but the synthetic one cannot be
+estimated (e.g. a numerical column that is entirely missing), the synthetic
+association counts as 0 unless too few complete observations are available and
+the shortfall is plausible given the real complete-row rate and synthetic row
+count. These pairs are flagged ``synth_undefined``. Skipped association scores
+are also flagged ``synth_shortfall_skipped``. Pair TVD still uses all rows.
+
+These measures summarise dependence in one number and can miss structure. For
+example, Spearman is ~0 for a symmetric U-shaped relation. ``joint.pair_tvd``
+is a model-free complement: the total variation distance between the real and
+synthetic *bivariate* distributions of every pair, with numerical columns
+discretised at real-data quantiles. It also absorbs marginal error, so read it
+alongside the marginal scores.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from itertools import combinations
+from types import MappingProxyType
+
+import numpy as np
+import pandas as pd
+
+from .._stats import (
+    codes,
+    correlation_ratio,
+    cramers_v,
+    nanmean,
+    plausible_observation_shortfall,
+    spearman_matrix,
+    total_variation,
+)
+from ..schema import TableSchema
+from ._base import MetricReport, ScoreSpec
+
+__all__ = ["SCORES", "evaluate"]
+
+DEFAULT_BINS = 10
+#: A pair is "strong" if |real association| exceeds this value, by pair kind.
+DEFAULT_STRONG_THRESHOLDS: Mapping[str, float] = MappingProxyType(
+    {"num_num": 0.3, "cat_cat": 0.3, "num_cat": 0.3}
+)
+
+SCORES: dict[str, ScoreSpec] = {
+    s.name: s
+    for s in [
+        ScoreSpec("joint.num_num_spearman_mae", 0.0, "lower", (0.0, 2.0),
+                  "mean |rho_real - rho_synth| over numerical pairs (Spearman)"),
+        ScoreSpec("joint.cat_cat_cramers_v_mae", 0.0, "lower", (0.0, 1.0),
+                  "mean |V_real - V_synth| over categorical pairs (bias-corrected Cramér's V)"),
+        ScoreSpec("joint.num_cat_eta_mae", 0.0, "lower", (0.0, 1.0),
+                  "mean |eta_real - eta_synth| over mixed pairs (bias-adjusted correlation ratio)"),
+        ScoreSpec("joint.pair_tvd", 0.0, "lower", (0.0, 1.0),
+                  "mean total variation distance between bivariate distributions of all pairs"),
+        ScoreSpec("joint.num_num_spearman_mae_strong", 0.0, "lower", (0.0, 2.0),
+                  "num_num_spearman_mae over pairs with strong real dependence"),
+        ScoreSpec("joint.cat_cat_cramers_v_mae_strong", 0.0, "lower", (0.0, 1.0),
+                  "cat_cat_cramers_v_mae over pairs with strong real dependence"),
+        ScoreSpec("joint.num_cat_eta_mae_strong", 0.0, "lower", (0.0, 1.0),
+                  "num_cat_eta_mae over pairs with strong real dependence"),
+        ScoreSpec("joint.pair_tvd_strong", 0.0, "lower", (0.0, 1.0),
+                  "pair_tvd over all pair types with strong real dependence"),
+    ]
+}
+
+
+def _cut(x: np.ndarray, inner_edges: np.ndarray, nan_code: int) -> np.ndarray:
+    """Bin index of each value given sorted interior edges; NaN -> ``nan_code``."""
+    return np.where(np.isnan(x), nan_code, np.searchsorted(inner_edges, x, side="right"))
+
+
+def _discretise(real: pd.DataFrame, synth: pd.DataFrame, schema: TableSchema, bins: int):
+    """Integer codes for every column, shared between real and synth.
+
+    Numerical columns are cut at the real data's quantiles, so the bins are
+    roughly equal-mass under the real distribution. Repeated edges caused by
+    point masses are merged. Synthetic values outside the real range go into
+    the extreme bins, and NaN gets its own code. Categorical columns are coded
+    against the union of observed categories.
+    """
+    out_r, out_s, sizes = {}, {}, {}
+    for c in schema.numerical:
+        r, s = real[c].to_numpy(), synth[c].to_numpy()
+        finite = r[np.isfinite(r)]
+        inner = (
+            np.unique(np.quantile(finite, np.linspace(0, 1, bins + 1))[1:-1])
+            if finite.size else np.array([])
+        )
+        nan_code = len(inner) + 1
+        out_r[c], out_s[c] = _cut(r, inner, nan_code), _cut(s, inner, nan_code)
+        sizes[c] = nan_code + 1
+    for c in schema.categorical:
+        vocab = np.unique(np.concatenate([real[c].to_numpy(), synth[c].to_numpy()]))
+        out_r[c] = codes(real[c].to_numpy(), vocab)[0]
+        out_s[c] = codes(synth[c].to_numpy(), vocab)[0]
+        sizes[c] = len(vocab)
+    return out_r, out_s, sizes
+
+
+def _joint_tvd(ar: np.ndarray, br: np.ndarray, as_: np.ndarray, bs: np.ndarray, kb: int) -> float:
+    cell_codes, cells = codes(np.concatenate([ar * kb + br, as_ * kb + bs]))
+    p = np.bincount(cell_codes[:ar.size], minlength=len(cells)) / ar.size
+    q = np.bincount(cell_codes[ar.size:], minlength=len(cells)) / as_.size
+    return total_variation(p, q)
+
+
+def evaluate(
+    real: pd.DataFrame,
+    synth: pd.DataFrame,
+    schema: TableSchema,
+    *,
+    bins: int = DEFAULT_BINS,
+    strong_thresholds: Mapping[str, float] | None = None,
+) -> MetricReport:
+    """Pairwise dependence fidelity of ``synth`` relative to ``real``.
+
+    ``strong_thresholds`` overrides entries of
+    :data:`DEFAULT_STRONG_THRESHOLDS`, e.g. ``{"num_num": 0.5}``.
+
+    ``details["pairs"]`` has one row per unordered column pair with the real
+    and synthetic association, their absolute difference, the bivariate TVD, and
+    the ``strong``, ``synth_undefined`` and ``synth_shortfall_skipped`` flags.
+    ``details["strong_summary"]`` counts total, strong and skipped pairs per kind.
+    """
+    if bins < 2:
+        raise ValueError("bins must be >= 2")
+    unknown = set(strong_thresholds or {}) - set(DEFAULT_STRONG_THRESHOLDS)
+    if unknown:
+        raise ValueError(f"unknown pair kinds in strong_thresholds: {sorted(unknown)}")
+    thresholds = {**DEFAULT_STRONG_THRESHOLDS, **(strong_thresholds or {})}
+    for kind, threshold in thresholds.items():
+        if not 0 <= threshold <= 1:
+            raise ValueError(f"strong threshold for {kind} must be between 0 and 1")
+    real = schema.prepare(real, name="real")
+    synth = schema.prepare(synth, name="synth")
+    num, cat = list(schema.numerical), list(schema.categorical)
+
+    rows: list[dict] = []
+    if len(num) >= 2:
+        rho_r = spearman_matrix(real[num].to_numpy())
+        rho_s = spearman_matrix(synth[num].to_numpy())
+        for i, j in combinations(range(len(num)), 2):
+            rows.append(dict(a=num[i], b=num[j], kind="num_num", measure="spearman",
+                             real=rho_r[i, j], synth=rho_s[i, j]))
+    for a, b in combinations(cat, 2):
+        rows.append(dict(a=a, b=b, kind="cat_cat", measure="cramers_v",
+                         real=cramers_v(real[a], real[b]), synth=cramers_v(synth[a], synth[b])))
+    for a in num:
+        for b in cat:
+            rows.append(dict(a=a, b=b, kind="num_cat", measure="eta",
+                             real=correlation_ratio(real[b].to_numpy(), real[a].to_numpy()),
+                             synth=correlation_ratio(synth[b].to_numpy(), synth[a].to_numpy())))
+
+    pairs = pd.DataFrame(rows, columns=["a", "b", "kind", "measure", "real", "synth"])
+    pairs = pairs.astype({"real": float, "synth": float})
+    pairs["synth_undefined"] = pairs["real"].notna() & pairs["synth"].isna()
+    pairs["synth_shortfall_skipped"] = False
+    for pair in pairs.loc[pairs["synth_undefined"]].itertuples():
+        numeric = [c for c in (pair.a, pair.b) if c in num]
+        if numeric:
+            n_synth = int(synth[numeric].notna().all(axis=1).sum())
+            if n_synth < 2:
+                n_real = int(real[numeric].notna().all(axis=1).sum())
+                pairs.at[pair.Index, "synth_shortfall_skipped"] = plausible_observation_shortfall(
+                    n_real, len(real), n_synth, len(synth),
+                )
+    penalized = pairs["synth_undefined"] & ~pairs["synth_shortfall_skipped"]
+    synth_value = pairs["synth"].mask(penalized, 0.0)
+    pairs["abs_diff"] = (pairs["real"] - synth_value).abs()
+    pairs["strong"] = pairs["real"].abs() > pairs["kind"].map(thresholds).astype(float)
+
+    tvd = []
+    if not pairs.empty:
+        codes_r, codes_s, sizes = _discretise(real, synth, schema, bins)
+        tvd = [
+            _joint_tvd(codes_r[a], codes_r[b], codes_s[a], codes_s[b], sizes[b])
+            for a, b in zip(pairs["a"], pairs["b"], strict=True)
+        ]
+    pairs["pair_tvd"] = tvd
+
+    scores = {}
+    summary = []
+    for suffix, subset in (("", pairs), ("_strong", pairs[pairs["strong"]])):
+        for kind, label in (("num_num", "num_num_spearman_mae"),
+                            ("cat_cat", "cat_cat_cramers_v_mae"),
+                            ("num_cat", "num_cat_eta_mae")):
+            scores[f"joint.{label}{suffix}"] = nanmean(subset.loc[subset["kind"] == kind, "abs_diff"])
+        scores[f"joint.pair_tvd{suffix}"] = nanmean(subset["pair_tvd"])
+    for kind in thresholds:
+        of_kind = pairs[pairs["kind"] == kind]
+        skipped = of_kind["synth_shortfall_skipped"]
+        summary.append(dict(kind=kind, threshold=thresholds[kind], n_pairs=len(of_kind),
+                            n_strong=int(of_kind["strong"].sum()), n_skipped=int(skipped.sum()),
+                            n_strong_skipped=int((of_kind["strong"] & skipped).sum())))
+    return MetricReport(scores=scores, details={"pairs": pairs, "strong_summary": pd.DataFrame(summary)})
