@@ -84,6 +84,18 @@ def _encode(
     return encoded, numerical
 
 
+def _exact_matches(train: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
+    """Equality on prepared cells, before scaling or rounding distances."""
+    def key(row):
+        return tuple(None if pd.isna(value) else value for value in row)
+
+    training = {key(row) for row in train.itertuples(index=False, name=None)}
+    return np.fromiter(
+        (key(row) in training for row in rows.itertuples(index=False, name=None)),
+        dtype=bool, count=len(rows),
+    )
+
+
 def _at_most(table: pd.DataFrame, max_rows: int, rng: np.random.Generator) -> pd.DataFrame:
     if len(table) <= max_rows:
         return table
@@ -140,9 +152,13 @@ def evaluate(
 
     row: dict[str, float | str] = {"compared": "whole rows"}
     scores = {}
-    for kind, limit in (("exact", 0.0), ("near", cutoff)):
+    rates = {
+        "exact": (_exact_matches(tables[0], tables[2]), _exact_matches(tables[0], tables[1])),
+        "near": (synth_distance <= cutoff, holdout_distance <= cutoff),
+    }
+    for kind, (found_rows, expected_rows) in rates.items():
         # The held-out rate is measured the same way, so ties affect both alike.
-        found, expected = (float(np.mean(d <= limit)) for d in (synth_distance, holdout_distance))
+        found, expected = float(found_rows.mean()), float(expected_rows.mean())
         row[f"synth_{kind}_share"], row[f"holdout_{kind}_share"] = found, expected
         scores[f"copies.{kind}_excess"] = max(0.0, found - expected) if expected < 1 else np.nan
     typical = float(np.median(holdout_distance))

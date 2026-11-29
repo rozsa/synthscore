@@ -358,23 +358,33 @@ def require_matplotlib():
 
 
 def write_grid_pages(
-    pdf, title: str, subtitle: str, items: list, draw: Callable, width: float,
+    pdf, title: str, subtitle: str, items: list, draw: Callable, width: float, *,
+    rows: int = 3, finish: Callable | None = None,
 ) -> list:
-    """Draw items six to a page and return the figures."""
+    """Draw items two to a row and return the figures.
+
+    ``finish`` can add to each figure before it is saved.
+    """
     _, figure_type = require_matplotlib()
     # A tall subtitle needs the plots to start lower.
     tall = subtitle.count("\n") >= 2
     figures = []
-    for start in range(0, len(items), 6):
+    bottom = .055 if tall else .10
+    hspace = 1.45 if tall else 1.19
+    if rows < 3:
+        # Fewer, taller plots leave room below them.
+        bottom, hspace = .14, .62
+    for start in range(0, len(items), 2 * rows):
         figure = figure_type(figsize=(width, 8.3), facecolor=PAPER)
         figure.text(.07, .955, title, size=20, weight="bold", color=INK)
         figure.text(.07, .885 if tall else .89, subtitle, color=MUTED, size=9.5,
                     linespacing=1.45, va="center" if tall else "baseline")
-        grid = figure.add_gridspec(3, 2, left=.09, right=.93, top=.70 if tall else .783,
-                                   bottom=.055 if tall else .10, hspace=1.45 if tall else 1.19,
-                                   wspace=.30)
-        for slot, item in enumerate(items[start:start + 6]):
+        grid = figure.add_gridspec(rows, 2, left=.09, right=.93, top=.70 if tall else .783,
+                                   bottom=bottom, hspace=hspace, wspace=.22 if rows < 3 else .30)
+        for slot, item in enumerate(items[start:start + 2 * rows]):
             draw(figure.add_subplot(grid[slot // 2, slot % 2]), item)
+        if finish is not None:
+            finish(figure)
         pdf.savefig(figure)
         figures.append(figure)
     return figures
@@ -446,3 +456,133 @@ def rank_charts(
 
 def all_ideal(values: pd.Series, ideal: float) -> bool:
     return bool(values.eq(ideal).fillna(False).all())
+
+
+# Opt-in diagnostics whose metadata or variable partitions are not comparable
+# as generic error charts. Full detail remains in MetricReport.details.
+SPECIAL_DETAIL_TABLES = {
+    "pair_tvd_calibration", "pair_tvd_calibration_summary", "localized_pairs",
+    "joint_cells", "numeric_profile_summary", "cdf_profile", "quantile_profile",
+    "wasserstein_regions",
+    "marginal_coverage", "conditional_coverage", "metric_coverage", "matched_metric_coverage",
+}
+
+
+def _coverage_notes(table: pd.DataFrame, notes: list[str], *, matched: bool) -> None:
+    if table.empty:
+        return
+    keys = ["_generator", "baseline", "metric"] if matched else ["_generator", "metric"]
+    count = "n_matched" if matched else "n_valid"
+    totals = table.groupby(keys, sort=False)[[count, "n_applicable"]].sum().reset_index()
+    exceptions = totals[totals[count] < totals["n_applicable"]]
+    heading = "Matched coverage" if matched else "Metric coverage"
+    measure = "matched" if matched else "valid"
+    if exceptions.empty:
+        if totals["n_applicable"].sum():
+            notes.append(f"{heading}: complete for all applicable checks.")
+        return
+    notes.append(f"{heading} shows {measure} / applicable checks across the displayed runs.")
+    for row in exceptions.to_dict("records"):
+        model = row["_generator"]
+        if matched:
+            model = f"{model} vs {row['baseline']}"
+        notes.append(f"{model} · {row['metric']} · {row[count]}/{row['n_applicable']}")
+
+
+def special_detail_notes(name, table, notes):
+    """Render explicit per-run context; do not average incompatible partitions."""
+    if name in {"marginal_coverage", "conditional_coverage"}:
+        return
+    if name in {"metric_coverage", "matched_metric_coverage"}:
+        _coverage_notes(table, notes, matched=name == "matched_metric_coverage")
+        return
+    if name in {"joint_cells", "cdf_profile", "quantile_profile", "wasserstein_regions"}:
+        notes.append(f"{label(name)}: full drill-down available in MetricReport.details; "
+                     "not plotted in this PDF (run-specific grids or partitions).")
+        return
+    if name.startswith("pair_tvd_calibration"):
+        notes.append(
+            "Pair TVD calibration: descriptive real-reference bootstrap bounds, "
+            "not confidence intervals or hypothesis tests. Sparse references can underestimate noise."
+        )
+    fields = {
+        "pair_tvd_calibration": (
+            "a",
+            "b",
+            "raw_tvd",
+            "null_mean",
+            "null_median",
+            "null_lower",
+            "null_upper",
+            "signed_excess",
+            "sparse_reference_warning",
+            "status",
+            "n_real",
+            "n_synth",
+            "n_reference",
+            "bins",
+            "n_resamples",
+            "random_state",
+            "quantile",
+            "method",
+            "fit_mode",
+            "partition",
+        ),
+        "pair_tvd_calibration_summary": (
+            "group",
+            "n_pairs",
+            "raw_tvd",
+            "null_mean",
+            "null_median",
+            "null_lower",
+            "null_upper",
+            "signed_excess",
+            "n_sparse_reference_warnings",
+            "status",
+            "n_real",
+            "n_synth",
+            "n_reference",
+            "n_resamples",
+            "random_state",
+            "quantile",
+            "method",
+            "fit_mode",
+            "partition",
+        ),
+        "localized_pairs": (
+            "a",
+            "b",
+            "raw_tvd",
+            "partition",
+            "n_real",
+            "n_synth",
+            "n_reference",
+            "status",
+            "permutation_p",
+            "n_permutations",
+            "random_state",
+            "permutation_assumption",
+        ),
+        "numeric_profile_summary": (
+            "column",
+            "raw_w1",
+            "normalized_w1",
+            "ks",
+            "max_ks_at",
+            "max_ks_signed",
+            "n_valid_real",
+            "n_valid_synth",
+            "status",
+            "scale_status",
+        ),
+    }[name]
+    if name == "localized_pairs" and "permutation_p" in table:
+        notes.append("Permutation p-values: unadjusted; valid only for exchangeable evaluation rows "
+                     "conditional on the fixed reference. They are not measures of discrepancy magnitude.")
+    for row in table.to_dict("records"):
+        parts = []
+        for key in ("_generator", "_seed", "repeat", "fold", *fields):
+            if key in row:
+                v = row[key]
+                parts.append(f"{key}={v:.5g}" if isinstance(v, float) else f"{key}={v}")
+        notes.append(f"{label(name)}: " + "; ".join(parts))

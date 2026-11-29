@@ -9,8 +9,20 @@ from numbers import Integral
 import numpy as np
 import pandas as pd
 
+from ._coverage import summarize_coverage
 from ._stats import bootstrap_ks_cutoff
-from .metrics import conditional, copies, joint, marginal, numeric_grid, numeric_shape, point_mass
+from .metrics import (
+    conditional,
+    copies,
+    joint,
+    marginal,
+    numeric_grid,
+    numeric_profiles,
+    numeric_shape,
+    pair_calibration,
+    pair_localization,
+    point_mass,
+)
 from .metrics._base import MetricReport, _ks_selection
 from .schema import TableSchema
 
@@ -37,10 +49,19 @@ def diagnose(
     *,
     reference: pd.DataFrame | None = None,
     full: bool = False,
+    coverage: bool = False,
     min_group_count: int = 20,
     n_resamples: int = 199,
     baseline_quantile: float = 0.95,
     random_state: int = 0,
+    pair_tvd_resamples: int = 0,
+    pair_partition: str = "reference_quantile_v1",
+    localized_pairs: list[tuple[str, str]] | None = None,
+    pair_permutations: int = 0,
+    exchangeable: bool = False,
+    profile_columns: list[str] | None = None,
+    association_policy: str = "legacy",
+    independent_strong: bool = False,
     grids: Mapping[str, numeric_grid.Grid] | None = None,
     _cutoff_cache: _CutoffCache | None = None,
     _holdout: pd.DataFrame | None = None,
@@ -73,6 +94,14 @@ def diagnose(
     Pass ``grids`` to check the supplied values against those rules in either
     mode. Grid checks do not modify the input tables.
 
+    Set ``coverage=True`` to add marginal and conditional applicability,
+    valid counts, and observed values without changing legacy scores.
+
+    Set ``pair_tvd_resamples`` to at least 20 to add descriptive fixed-reference
+    pair TVD calibration tables. Set ``independent_strong=True`` to select
+    strong pairs on reference, and ``association_policy="defined_only"`` to
+    exclude undefined associations from means (read coverage alongside them).
+
     With a ``reference``, the checks in :mod:`synthscore.metrics.copies` also
     run. They assume that ``reference`` holds the generator's training rows and
     that the generator never saw ``real``.
@@ -91,12 +120,18 @@ def diagnose(
         cutoff = partial(
             bootstrap, n_resamples=n_resamples, quantile=baseline_quantile, random_state=random_state,
         )
-    marginals = marginal.evaluate(real, synth, schema)
-    pairs = joint.evaluate(real, synth, schema)
-    groups = conditional._evaluate(
+    marginals = marginal.evaluate(real, synth, schema, coverage=coverage)
+    if (
+        pair_tvd_resamples or independent_strong or localized_pairs is not None or pair_permutations
+    ) and reference is None:
+        raise ValueError("pair TVD calibration and independent strong selection require reference")
+    pairs = joint.evaluate(real, synth, schema, association_policy=association_policy,
+                           strong_reference=reference if independent_strong else None)
+    conditional_report = conditional._evaluate(
         real, synth, schema, reference=reference, min_count=min_group_count,
-        skip_matching=not full, ks_cutoff=cutoff,
-    ).details["groups"]
+        skip_matching=not full, ks_cutoff=cutoff, coverage=coverage,
+    )
+    groups = conditional_report.details["groups"]
     pair_details = pairs.details["pairs"]
     pair_tvd = pair_details.loc[pair_details["kind"] == "num_cat", ["a", "b", "pair_tvd"]]
     pair_tvd = pair_tvd.rename(columns={"a": "numerical", "b": "categorical"})
@@ -123,7 +158,24 @@ def diagnose(
     selected = checks["column"] if full else checks.loc[checks["status"] == "evaluated", "column"]
 
     details = {**marginals.details, **pairs.details, "checks": checks, "groups": groups}
+    if coverage:
+        details["conditional_coverage"] = conditional_report.details["conditional_coverage"]
+        details["metric_coverage"] = summarize_coverage(details)
     scores = {**marginals.scores, **pairs.scores}
+    if pair_tvd_resamples:
+        calibrated = pair_calibration.evaluate(
+            real, synth, schema, reference=reference, n_resamples=pair_tvd_resamples,
+            random_state=random_state, quantile=baseline_quantile, partition=pair_partition,
+        )
+        details.update(calibrated.details)
+    if localized_pairs is not None or pair_permutations:
+        details.update(pair_localization.evaluate(
+            real, synth, schema, reference=reference, partition=pair_partition,
+            selected_pairs=localized_pairs, n_permutations=pair_permutations,
+            exchangeable=exchangeable, random_state=random_state,
+        ).details)
+    if profile_columns is not None:
+        details.update(numeric_profiles.evaluate(real, synth, schema, columns=profile_columns).details)
     if reference is not None:
         # Copies need real rows to compare with, even when ``real`` is another target.
         copy_report = copies.evaluate(

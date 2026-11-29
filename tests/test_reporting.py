@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -14,6 +16,7 @@ from synthscore.reporting._cross_validation import (
     _plot_folds,
     _score_metrics,
 )
+from synthscore.reporting._distributions import category_shares, cumulative_curve, pooled_tables
 from synthscore.reporting._shared import (
     FIELDS,
     SCORE_MEANINGS,
@@ -486,3 +489,81 @@ def test_report_is_written_when_no_series_has_a_usable_split_average(names, tmp_
         data, dict.fromkeys(names, table), ss.TableSchema(numerical=["y"]), splits=splits,
     )
     assert ss.reporting.write_cross_validation_report(report, tmp_path / "r.pdf").stat().st_size
+
+
+def _distribution_data():
+    rng = np.random.default_rng(0)
+
+    def table(n, zeros):
+        return pd.DataFrame({
+            "y": np.where(rng.random(n) < zeros, 0.0, rng.gamma(2, 1, n)),
+            "c": rng.choice(list("abc"), n),
+        })
+
+    schema = ss.TableSchema(numerical=["y"], categorical=["c"])
+    report = ss.compare_runs(
+        table(300, .4), {"a": {1: table(200, .1), 0: table(100, .1)}}, schema,
+    )
+    return report
+
+
+def test_reports_keep_the_rows_behind_their_distributions():
+    report = _distribution_data()
+    assert list(report.target_data.columns) == ["y", "c"]
+    assert (len(report.target_data), len(report.samples["a"])) == (300, 300)
+    tables = pooled_tables([report, report], ["a"], "Observed holdout")
+    assert list(tables) == ["Observed holdout", "a"]
+    assert [len(table) for table in tables.values()] == [600, 600]
+    # A report built without the rows simply has no distribution plots.
+    assert pooled_tables([replace(report, target_data=None)], ["a"], "Observed holdout") == {}
+
+
+def test_the_cumulative_curve_shows_a_repeated_value_as_a_jump():
+    values = np.r_[np.zeros(40), np.linspace(1, 2, 59), 1000.0]
+    x, y = cumulative_curve(values, -1.0, 2000.0)
+    assert (x[0], y[0], x[-1], y[-1]) == (-1.0, 0.0, 2000.0, 1.0)
+    assert np.all(np.diff(x) >= 0) and np.all(np.diff(y) >= 0)
+    for point in (0.0, 1.5, 2.0, 999.0, 1000.0):
+        shown = y[x <= point].max()
+        assert shown == pytest.approx((values <= point).mean(), abs=1.5e-3)
+
+
+def test_category_shares_keep_new_categories_and_group_the_rare_ones():
+    target = pd.DataFrame({"c": ["a"] * 6 + ["b"] * 4})
+    shares = category_shares({"target": target, "made": pd.DataFrame({"c": ["b", "z"]})}, "c")
+    assert shares.index.tolist() == ["a", "b", "z"]
+    assert shares.loc["z"].tolist() == [0.0, .5]
+    many = pd.DataFrame({"c": [str(i) for i in range(25) for _ in range(25 - i)]})
+    shares = category_shares({"target": many, "made": many}, "c")
+    assert len(shares) == 10 and shares.index[-1] == "16 others"
+    assert shares.index[0] == "0"
+    assert shares.sum().tolist() == pytest.approx([1, 1])
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_reports_draw_one_overlay_per_column(tmp_path):
+    pytest.importorskip("matplotlib")
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    report = _distribution_data()
+    report.samples["a"].loc[:29, "y"] = np.nan
+    drawn, original = {}, PdfPages.savefig
+
+    def record(self, figure=None, **options):
+        if any("Distributions of each column" in text.get_text() for text in figure.texts):
+            [legend] = figure.legends
+            for ax in figure.axes:
+                drawn[ax.get_title(loc="left")] = (
+                    [text.get_text() for text in legend.get_texts()],
+                    " ".join(text.get_text() for text in ax.texts).replace("\n", " "),
+                )
+        return original(self, figure, **options)
+
+    PdfPages.savefig = record
+    try:
+        ss.reporting.write_comparison_report(report, tmp_path / "r.pdf")
+    finally:
+        PdfPages.savefig = original
+    assert set(drawn) == {"y", "c"}
+    assert all(legend == ["Observed holdout", "a"] for legend, _ in drawn.values())
+    assert "Missing, not drawn: Observed holdout 0.0%, a 10.0%" in " ".join(drawn["y"][1].split())

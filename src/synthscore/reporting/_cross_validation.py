@@ -12,12 +12,14 @@ import pandas as pd
 
 from .._evaluate import CrossValidationReport
 from .._results import SCORES, summarize_folds
+from ._distributions import pooled_tables, write_distribution_pages
 from ._shared import (
     COLORS,
     INK,
     MUTED,
     PAPER,
     ROW_KEYS,
+    SPECIAL_DETAIL_TABLES,
     Chart,
     Line,
     all_ideal,
@@ -32,6 +34,7 @@ from ._shared import (
     score_note,
     score_span,
     set_y_scale,
+    special_detail_notes,
     style_axis,
     write_grid_pages,
     write_note_pages,
@@ -309,15 +312,21 @@ def _gap_metrics(
         for generator, runs in comparison.reports.items():
             if generator not in names:
                 continue
-            for run in runs.values():
+            for seed, run in runs.items():
                 for name, frame in run.details.items():
                     if not frame.empty:
                         tables.setdefault(name, []).append(
-                            frame.assign(_generator=generator, repeat=repeat, fold=fold))
+                            frame.assign(_generator=generator, repeat=repeat, fold=fold,
+                                         **({"_seed": seed} if name in SPECIAL_DETAIL_TABLES else {})))
     metrics = []
     spreads = column_spreads(tables.get("numerical", []))
     for name, frames in tables.items():
         table = pd.concat(frames, ignore_index=True)
+        if name in SPECIAL_DETAIL_TABLES:
+            special_detail_notes(name, table, notes)
+            continue
+        if name not in ROW_KEYS:
+            raise ValueError(f"Unregistered diagnostic detail table: {name}")
         keys = ROW_KEYS[name]
         fields = {
             field: spec for field in table.columns
@@ -495,8 +504,12 @@ def _check_limits(
         for runs in comparison.reports.values():
             for run in runs.values():
                 known.update(
-                    f"{table}.{field}" for table, frame in run.details.items() for field in frame.columns
-                    if field_spec(field, table).show_ideal and field != "retention"
+                    f"{table}.{field}"
+                    for table, frame in run.details.items()
+                    for field in frame.columns
+                    if table not in SPECIAL_DETAIL_TABLES
+                    and field_spec(field, table).show_ideal
+                    and field != "retention"
                 )
     if unknown := sorted(set(limits) - known):
         raise ValueError(f"unknown measures in negligible: {unknown}. Choose from {sorted(known)}.")
@@ -561,6 +574,9 @@ def write_cross_validation_report(
     ``comparisons``, all series that are not references form a single one.
     Asking many questions makes it more likely that some difference looks large
     by chance.
+
+    The report also plots each column's target and generated distributions, drawn
+    over each other with all splits and runs pooled, after the summary tables.
 
     The first pages are two tables, one for overall scores and one for detailed
     gaps. The error of a series is its distance from the ideal value. Each row
@@ -632,6 +648,12 @@ def _write_question(
     total = len(report.folds)
     sections = [_Section("Overall scores", names, _charts(scores, total))]
     if baseline is not None:
+        if all(fold.coverage is not None for fold in report.folds.values()):
+            coverage = report.paired_coverage(baseline)
+            coverage = coverage[coverage.generator.isin(models)].rename(
+                columns={"generator": "_generator", "seed": "_seed"},
+            )
+            special_detail_notes("matched_metric_coverage", coverage, found)
         # Each pair gets its own axes, so a large difference cannot flatten a small one.
         sections += [
             _paired_section(report, scores, other, baseline, found)
@@ -661,6 +683,14 @@ def _write_question(
             pages.append(summary)
     legend = _legend(report)
     width = max(11.7, 2.2 * len(names))
+    tables = pooled_tables(list(report.folds.values()), names, report.target_label)
+    pages += write_distribution_pages(
+        pdf, title,
+        f"{prefix}Distributions of each column\n{header}\n"
+        f"All splits and runs are pooled here, while scores are computed split by split. "
+        f"Black: {report.target_label.lower()}.",
+        tables, colors, width,
+    )
     for section in sections:
         pages += write_grid_pages(
             pdf, title, "\n".join(filter(None, (prefix + section.title, header, legend, section.caveat))),

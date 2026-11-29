@@ -181,7 +181,12 @@ draws from the known process.
 ss.reporting.write_comparison_report(comparison, "comparison.pdf")
 ```
 
-The report shows the mean and sample standard deviation across runs for each
+The report starts by drawing each column's target and generated distributions
+over each other. Numeric columns show the share of rows at or below each value,
+so a repeated value appears as a jump. Categorical columns show the share of rows
+in each category. All runs are pooled.
+
+It then shows the mean and sample standard deviation across runs for each
 available score and numeric diagnostic. Within each section, plots with the
 largest differences between series come first. For this order, each difference
 is measured relative to the variation across runs. If every run has the same
@@ -365,8 +370,12 @@ ss.reporting.write_cross_validation_report(
 )
 ```
 
-In the plots, each small dot is one split, averaged over seeds, and the diamond
-is the average. Detailed gap dots keep their sign, so runs that miss in opposite
+After the summary tables, the report plots each column's distributions as the
+comparison report does, with all splits and runs pooled. Scores are still
+computed split by split.
+
+In the score and gap plots, each small dot is one split, averaged over seeds, and
+the diamond is the average. Detailed gap dots keep their sign, so runs that miss in opposite
 directions can average to zero there, while the summary tables still count both
 errors. Each type of measure has a minimum y-axis range, so that tiny values do
 not fill the plot. Set `skip_perfect=True` to leave out plots that are perfect
@@ -774,6 +783,46 @@ the probability of getting that few usable rows or fewer.
 synthscore does not yet include sample-level quality (precision and recall),
 detection, downstream utility or privacy metrics. The copy checks are not a
 privacy test.
+
+## Metric coverage
+
+Pass `coverage=True` to `diagnose`, `compare_runs`, or `evaluate_samples`
+to see how many marginal columns and conditional groups each metric could
+score. The real target defines what applies. Conditional tail metrics also
+need a real reference cutoff. Legacy scores keep their existing values.
+
+PDFs highlight incomplete coverage as **valid / applicable** or
+**matched / applicable**. Use `report.coverage` for per-run counts in a
+comparison. With a baseline, `report.coverage_paired` gives differences on
+shared valid rows and matched seeds. For cross-validation, use
+`report.paired_coverage(baseline)`. Match seeds only for genuinely paired runs.
+`compare_runs` and `evaluate_samples` include full details by default.
+Use `full=False` to screen details with KS.
+
+## Localized diagnostics
+
+Select a pair or numeric column to see where its discrepancy comes from:
+
+```python
+report = ss.diagnose(
+    real, synthetic, schema, reference=reference,
+    pair_partition="atom_aware_v1",
+    localized_pairs=[("income", "occupation")],
+    profile_columns=["income"],
+)
+report.details["joint_cells"]
+report.details["wasserstein_regions"]
+```
+
+Signed cell contributions sum to pair TVD on the fitted partition. Rank-region
+contributions sum to empirical Wasserstein distance. The legacy scores keep
+their original definitions.
+
+Set `pair_tvd_resamples=199` for descriptive bootstrap ranges. Sparse references
+can understate sampling noise. Set `pair_permutations=999, exchangeable=True`
+only when the evaluation rows are exchangeable conditional on an independent
+reference. These p-values are unadjusted. See the [diagnostic API and
+assumptions](docs/revision6_metric_update.md).
 
 ## Development
 

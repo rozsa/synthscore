@@ -172,3 +172,13 @@ def test_both_reports_include_copy_checks_or_say_why_not(columns, tmp_path):
         (ss.reporting.write_comparison_report, across.folds[0, 0]),
     ):
         assert write(report, tmp_path / "report.pdf").stat().st_size
+
+
+def test_exact_copy_does_not_use_rounded_or_scaled_distances():
+    schema = ss.TableSchema(numerical=['x'], categorical=['c'])
+    train = pd.DataFrame({'x': [0., 1.], 'c': ['a', 'b']})
+    holdout = pd.DataFrame({'x': [.4, .7], 'c': ['a', 'b']})
+    synth = train.assign(x=train.x + 1e-13)
+    row = copies.evaluate(holdout, synth, schema, reference=train).details['copies'].iloc[0]
+    assert row.synth_exact_share == 0
+    assert row.synth_near_share == 1

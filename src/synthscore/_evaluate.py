@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 
 from ._compare import ComparisonReport, score_runs
+from ._coverage import matched_coverage
 from ._results import TARGETS, paired_differences, summarize_folds
 from ._samples import SplitKey, read_samples, read_splits, read_target
 from .metrics import per_input as per_input_metrics
@@ -53,6 +54,18 @@ class CrossValidationReport:
         if baseline not in set(self.per_fold["generator"]):
             raise ValueError(f"unknown baseline generator {baseline!r}")
         return paired_differences(self.per_fold, baseline, keys=("repeat", "fold"))
+
+
+    def paired_coverage(self, baseline: str) -> pd.DataFrame:
+        """Coverage and differences on matched seeds and support within each fold."""
+        if baseline not in set(self.per_fold["generator"]):
+            raise ValueError(f"unknown baseline generator {baseline!r}")
+        if any(fold.coverage is None for fold in self.folds.values()):
+            raise ValueError("evaluate with coverage=True to compare matched coverage")
+        return pd.concat([
+            matched_coverage(fold.reports, baseline).assign(repeat=repeat, fold=number)
+            for (repeat, number), fold in self.folds.items()
+        ], ignore_index=True)
 
 
 def _score_split(
@@ -149,6 +162,8 @@ def evaluate_samples(
     each input's predicted distribution with :mod:`synthscore.metrics.per_input`.
     That needs at least two generated rows per input and a unique ``data`` index.
     """
+    if diagnose_options.get("pair_permutations") and (per_input or any("row" in t for t in samples.values())):
+        raise ValueError("row permutation is not supported for input-indexed or conditional samples")
     if "reference" in diagnose_options:
         raise ValueError("the training rows of each split are always the reference")
     if per_input and not data.index.is_unique:

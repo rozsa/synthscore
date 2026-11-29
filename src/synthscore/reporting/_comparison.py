@@ -13,10 +13,12 @@ from pandas.api.types import is_bool_dtype, is_numeric_dtype
 
 from .._compare import ComparisonReport
 from .._results import SCORES
+from ._distributions import pooled_tables, write_distribution_pages
 from ._shared import (
     COLORS,
     INK,
     ROW_KEYS,
+    SPECIAL_DETAIL_TABLES,
     Chart,
     Field,
     Line,
@@ -32,6 +34,7 @@ from ._shared import (
     score_note,
     score_span,
     set_y_scale,
+    special_detail_notes,
     style_axis,
     target_noun,
     write_grid_pages,
@@ -129,6 +132,11 @@ def _detail_charts(
     target: str, spreads: dict,
 ) -> list[Chart]:
     charts = []
+    if name in SPECIAL_DETAIL_TABLES:
+        special_detail_notes(name, table, notes)
+        return charts
+    if name not in ROW_KEYS:
+        raise ValueError(f"Unregistered diagnostic detail table: {name}")
     keys = ROW_KEYS[name]
     for key, rows in table.groupby(keys if len(keys) > 1 else keys[0], dropna=False, sort=False):
         context = row_context(name, key)
@@ -165,18 +173,28 @@ def _sections(
     report: ComparisonReport, notes: list[str], *, skip_perfect: bool,
 ) -> Iterator[tuple[str, list[Chart]]]:
     yield "Overall scores", _score_charts(report, notes, skip_perfect)
+    if report.coverage_paired is not None and not report.coverage_paired.empty:
+        paired = report.coverage_paired.rename(columns={"generator": "_generator", "seed": "_seed"})
+        special_detail_notes("matched_metric_coverage", paired, notes)
     tables: dict[str, list[pd.DataFrame]] = {}
     for generator, runs in report.reports.items():
-        for run in runs.values():
+        for seed, run in runs.items():
             for name, frame in run.details.items():
                 tables.setdefault(name, [])
                 if not frame.empty:
-                    tables[name].append(frame.assign(_generator=generator))
+                    tables[name].append(
+                        frame.assign(
+                            _generator=generator, **({"_seed": seed} if name in SPECIAL_DETAIL_TABLES else {})
+                        )
+                    )
     for name, frames in tables.items():
         if not frames:
             notes.append(f"{label(name)} has no applicable rows.")
             continue
         table = pd.concat(frames, ignore_index=True)
+        if name in SPECIAL_DETAIL_TABLES:
+            special_detail_notes(name, table, notes)
+            continue
         if name == "strong_summary" and table["n_strong"].eq(0).all():
             reason = "No column pairs to evaluate." if table["n_pairs"].eq(0).all() else (
                 "No column pairs meet the strong-association thresholds."
@@ -225,7 +243,9 @@ def write_comparison_report(
     """Write aggregate scores and diagnostic plots from a comparison result.
 
     A real or simulated baseline can be included as a named series in the
-    comparison. Error bars show one sample standard deviation across runs.
+    comparison. The report starts with each column's target and generated
+    distributions, drawn over each other, with all runs pooled. In the later
+    plots, error bars show one sample standard deviation across runs.
     Within each section, plots are ordered by the gap between series relative to
     that spread, so the largest differences come first.
     Set skip_perfect to omit score and gap plots whose values are ideal in
@@ -239,6 +259,12 @@ def write_comparison_report(
     notes: list[str] = []
     width = max(11.7, 1.45 * len(names))
     with pdf_pages(destination, metadata={"Title": title}) as pdf:
+        tables = pooled_tables([report], names, report.target_label)
+        write_distribution_pages(
+            pdf, title,
+            f"Distributions of each column, with all runs pooled. Black: {report.target_label.lower()}.",
+            tables, {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}, width,
+        )
         for section, charts in _sections(report, notes, skip_perfect=skip_perfect):
             available = []
             for chart in charts:

@@ -138,12 +138,16 @@ def _categorical_row(col: str, r: np.ndarray, s: np.ndarray) -> dict[str, float 
     }
 
 
-def evaluate(real: pd.DataFrame, synth: pd.DataFrame, schema: TableSchema) -> MetricReport:
+def evaluate(
+    real: pd.DataFrame, synth: pd.DataFrame, schema: TableSchema, *, coverage: bool = False,
+) -> MetricReport:
     """Marginal fidelity of ``synth`` relative to ``real``.
 
     Returns a :class:`MetricReport` whose ``scores`` are described in
     :data:`SCORES` and whose ``details`` hold the per-column tables
-    ``"numerical"`` and ``"categorical"``.
+    ``"numerical"`` and ``"categorical"``. With ``coverage=True``, the
+    ``"marginal_coverage"`` table records real-applicable metrics, synthetic
+    availability and observed values separately from legacy penalties.
     """
     real = schema.prepare(real, name="real")
     synth = schema.prepare(synth, name="synth")
@@ -177,4 +181,57 @@ def evaluate(real: pd.DataFrame, synth: pd.DataFrame, schema: TableSchema) -> Me
         "marginal.cat_novel_mass": col_mean(cat, "novel_mass"),
         "marginal.missing_rate_gap": nanmean(miss),
     }
-    return MetricReport(scores=scores, details={"numerical": num, "categorical": cat})
+    details = {"numerical": num, "categorical": cat}
+    if coverage:
+        details["marginal_coverage"] = _coverage(real, synth, schema, num, cat, miss)
+    return MetricReport(scores=scores, details=details)
+
+
+def _coverage(real, synth, schema, num, cat, missing_gaps):
+    rows = []
+    numerical = {
+        "wasserstein": 1, "ks": 1, "mean_shift": 1, "std_gap": 2, "iqr_gap": 2, "tail_gap": 2,
+    }
+    for row in num.to_dict("records"):
+        column = row["column"]
+        nr, ns = row["n_valid_real"], row["n_valid_synth"]
+        observed_real = real[column].dropna().to_numpy()
+        scale = _sd(observed_real)
+        scale_ok = np.isfinite(scale) and scale > 0
+        normalized = {"wasserstein", "mean_shift"}
+        if ns == 1 and scale_ok:
+            observed_synth = synth[column].dropna().iloc[0]
+            row["wasserstein"] = np.abs(observed_real - observed_synth).mean() / scale
+            row["mean_shift"] = abs(observed_real.mean() - observed_synth) / scale
+        for key, minimum in numerical.items():
+            applicable = nr >= minimum and (scale_ok or key not in normalized)
+            rows.append(_coverage_row(
+                f"marginal.num_{key}", column, applicable, ns >= minimum, row.get(key, np.nan), nr, ns,
+            ))
+    for row in cat.to_dict("records"):
+        column = row["column"]
+        for key in ("tvd", "entropy_gap", "coverage", "novel_mass"):
+            # TVD conditions on observed labels. Other category metrics include the missing level.
+            nr = int(real[column].ne(MISSING).sum()) if key == "tvd" else len(real)
+            ns = int(synth[column].ne(MISSING).sum()) if key == "tvd" else len(synth)
+            rows.append(_coverage_row(f"marginal.cat_{key}", column, nr > 0, ns > 0, row[key], nr, ns))
+    for column, gap in zip(schema.columns, missing_gaps, strict=True):
+        rows.append(_coverage_row(
+            "marginal.missing_rate_gap", column, len(real) > 0, len(synth) > 0, gap, len(real), len(synth),
+        ))
+    return pd.DataFrame(rows)
+
+
+def _coverage_row(metric, column, applicable, enough_synth, value, nr, ns):
+    if not applicable:
+        status = "inapplicable_real"
+    elif not enough_synth:
+        status = "insufficient_synthetic"
+    elif not np.isfinite(value):
+        status = "undefined"
+    else:
+        status = "valid"
+    return dict(
+        metric=metric, column=column, applicable=applicable, status=status,
+        value=value if status == "valid" else np.nan, n_valid_real=nr, n_valid_synth=ns,
+    )

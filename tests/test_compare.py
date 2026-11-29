@@ -60,7 +60,7 @@ def test_comparison_reuses_ks_cutoffs_when_reference_and_sample_sizes_match(monk
     real = pd.DataFrame({"x": np.arange(40)})
     shifted = real + 2
     runs = {"a": {0: shifted, 1: shifted.head(30)}, "b": {0: shifted + 5}}
-    result = compare_runs(real, runs, TableSchema(numerical=["x"]))
+    result = compare_runs(real, runs, TableSchema(numerical=["x"]), full=False)
     assert calls == [(40, 40), (40, 30)]
     left = result.reports["a"][0].details["checks"].loc[0, "ks_cutoff"]
     right = result.reports["b"][0].details["checks"].loc[0, "ks_cutoff"]

@@ -78,6 +78,7 @@ def evaluate(
     reference: pd.DataFrame | None = None,
     min_count: int = 20,
     skip_matching: bool = False,
+    coverage: bool = False,
 ) -> MetricReport:
     """Return a row per observed category for each categorical/numeric pair.
 
@@ -96,11 +97,12 @@ def evaluate(
     when comparisons are undefined. Set ``skip_matching`` to keep only counts
     and KS for groups with exactly matching observed distributions. The
     ``profile_status`` column records skipped or insufficient comparisons.
-    The report has no aggregate scores.
+    With ``coverage=True``, ``"conditional_coverage"`` shows applicability and
+    availability by group and metric. The report has no aggregate scores.
     """
     return _evaluate(
         real, synth, schema, reference=reference, min_count=min_count,
-        skip_matching=skip_matching, ks_cutoff=None,
+        skip_matching=skip_matching, ks_cutoff=None, coverage=coverage,
     )
 
 
@@ -113,6 +115,7 @@ def _evaluate(
     min_count: int,
     skip_matching: bool,
     ks_cutoff: _KSCutoff | None,
+    coverage: bool = False,
 ) -> MetricReport:
     if isinstance(min_count, bool) or not isinstance(min_count, Integral) or min_count < 2:
         raise ValueError("min_count must be an integer of at least 2")
@@ -145,4 +148,38 @@ def _evaluate(
                     real_group_missing=r_indices.size == 0, synth_group_missing=s_indices.size == 0,
                     **_profile(r, s, group_ref, min_count, skip_matching=skip_matching, ks_cutoff=ks_cutoff),
                 ))
-    return MetricReport(scores={}, details={"groups": pd.DataFrame(rows, columns=_COLUMNS)})
+    details = {"groups": pd.DataFrame(rows, columns=_COLUMNS)}
+    if coverage:
+        details["conditional_coverage"] = _coverage(rows, min_count)
+    return MetricReport(scores={}, details=details)
+
+
+def _coverage(rows, minimum):
+    result = []
+    for row in rows:
+        for key in ("ks", "median_gap", "iqr_gap", "lower_tail_gap", "upper_tail_gap"):
+            applicable = row["n_valid_real"] >= minimum and (
+                not key.endswith("tail_gap") or row["n_valid_reference"] >= minimum
+            )
+            value = row.get(key, np.nan)
+            if not applicable:
+                status = "inapplicable_real_or_reference"
+            elif row["n_valid_synth"] < minimum:
+                status = "insufficient_synthetic"
+            elif key != "ks" and row["profile_status"].startswith("skipped_"):
+                status = "skipped"
+            elif not np.isfinite(value):
+                status = "undefined"
+            else:
+                status = "valid"
+            result.append(dict(
+                metric=f"conditional.{key}", column=row["numerical"], categorical=row["categorical"],
+                category=row["category"], applicable=applicable, status=status,
+                value=value if status == "valid" else np.nan,
+                n_valid_real=row["n_valid_real"], n_valid_synth=row["n_valid_synth"],
+                n_valid_reference=row["n_valid_reference"],
+            ))
+    return pd.DataFrame(result, columns=[
+        "metric", "column", "categorical", "category", "applicable", "status", "value",
+        "n_valid_real", "n_valid_synth", "n_valid_reference",
+    ])

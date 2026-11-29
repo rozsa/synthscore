@@ -148,17 +148,27 @@ def evaluate(
     *,
     bins: int = DEFAULT_BINS,
     strong_thresholds: Mapping[str, float] | None = None,
+    strong_reference: pd.DataFrame | None = None,
+    association_policy: str = "legacy",
 ) -> MetricReport:
     """Pairwise dependence fidelity of ``synth`` relative to ``real``.
 
     ``strong_thresholds`` overrides entries of
     :data:`DEFAULT_STRONG_THRESHOLDS`, e.g. ``{"num_num": 0.5}``.
 
+    Set ``strong_reference`` to independently select strong pairs from training
+    data. ``association_policy="defined_only"`` excludes undefined associations
+    from the mean; always read coverage and missingness alongside this mean.
+    The default legacy policy is retained for backwards compatibility. Both
+    error definitions and status are exposed in the pair details.
+
     ``details["pairs"]`` has one row per unordered column pair with the real
     and synthetic association, their absolute difference, the bivariate TVD, and
     the ``strong``, ``synth_undefined`` and ``synth_shortfall_skipped`` flags.
     ``details["strong_summary"]`` counts total, strong and skipped pairs per kind.
     """
+    if association_policy not in {"legacy", "defined_only"}:
+        raise ValueError("association_policy must be legacy or defined_only")
     if bins < 2:
         raise ValueError("bins must be >= 2")
     unknown = set(strong_thresholds or {}) - set(DEFAULT_STRONG_THRESHOLDS)
@@ -203,8 +213,21 @@ def evaluate(
                 )
     penalized = pairs["synth_undefined"] & ~pairs["synth_shortfall_skipped"]
     synth_value = pairs["synth"].mask(penalized, 0.0)
-    pairs["abs_diff"] = (pairs["real"] - synth_value).abs()
-    pairs["strong"] = pairs["real"].abs() > pairs["kind"].map(thresholds).astype(float)
+    pairs["defined_abs_diff"] = (pairs["real"] - pairs["synth"]).abs()
+    pairs["legacy_abs_diff"] = (pairs["real"] - synth_value).abs()
+    pairs["association_status"] = np.select(
+        [pairs["real"].isna(), pairs["synth_shortfall_skipped"], penalized],
+        ["undefined_real", "plausible_shortfall", "undefined_synth"], default="valid",
+    )
+    pairs["abs_diff"] = pairs["legacy_abs_diff" if association_policy == "legacy" else "defined_abs_diff"]
+    if strong_reference is None:
+        pairs["selection_association"] = pairs["real"]
+    else:
+        selected = evaluate(strong_reference, strong_reference, schema, bins=bins,
+                            strong_thresholds=thresholds).details["pairs"]
+        by_pair = selected.set_index(["a", "b"])["real"]
+        pairs["selection_association"] = [by_pair.loc[(a, b)] for a, b in zip(pairs.a, pairs.b, strict=True)]
+    pairs["strong"] = pairs["selection_association"].abs() > pairs["kind"].map(thresholds).astype(float)
 
     tvd = []
     if not pairs.empty:
@@ -226,7 +249,19 @@ def evaluate(
     for kind in thresholds:
         of_kind = pairs[pairs["kind"] == kind]
         skipped = of_kind["synth_shortfall_skipped"]
-        summary.append(dict(kind=kind, threshold=thresholds[kind], n_pairs=len(of_kind),
-                            n_strong=int(of_kind["strong"].sum()), n_skipped=int(skipped.sum()),
-                            n_strong_skipped=int((of_kind["strong"] & skipped).sum())))
+        summary.append(
+            dict(
+                kind=kind,
+                threshold=thresholds[kind],
+                n_pairs=len(of_kind),
+                n_strong=int(of_kind["strong"].sum()),
+                n_skipped=int(skipped.sum()),
+                n_strong_skipped=int((of_kind["strong"] & skipped).sum()),
+                n_defined=int(of_kind["defined_abs_diff"].notna().sum()),
+                n_undefined_synth=int(of_kind["synth_undefined"].sum()),
+                n_strong_defined=int((of_kind["strong"] & of_kind["defined_abs_diff"].notna()).sum()),
+                selection_source="real" if strong_reference is None else "reference",
+                association_policy=association_policy,
+            )
+        )
     return MetricReport(scores=scores, details={"pairs": pairs, "strong_summary": pd.DataFrame(summary)})
