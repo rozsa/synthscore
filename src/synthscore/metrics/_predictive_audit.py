@@ -21,7 +21,7 @@ def row_fingerprints(
             parts.append(np.where(np.isnan(vals), "__NA__", vals.astype(str)))
         else:
             parts.append(df[col].astype("string").fillna("__NA__").to_numpy())
-    return pd.Series(["|".join(row) for row in zip(*parts)], index=df.index)
+    return pd.Series(["|".join(row) for row in zip(*parts, strict=False)], index=df.index)
 
 
 def dup_rate(keys: pd.Series) -> float:

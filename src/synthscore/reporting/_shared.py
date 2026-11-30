@@ -233,20 +233,41 @@ SCORE_MEANINGS = {
     "atom_error": "Error in each input's chance of an exact, often repeated value",
     "exact_excess": "Extra rows identical to training rows, compared with held-out rows",
     "near_excess": "Extra rows very close to training rows, compared with held-out rows",
-    "missed_rate": "Descriptive share of rare categories seen in real evaluation data that are absent from the generated table",
+    "missed_rate": (
+        "Descriptive share of rare categories seen in real evaluation data that are absent from "
+        "the generated table"
+    ),
     "mean_abs_gap": "Average absolute difference in rare-category frequencies",
     "max_abs_gap": "Largest absolute difference in rare-category frequencies",
-    "level_coverage": "Share of rare categories seen in the real evaluation table that appear in the generated table",
+    "level_coverage": (
+        "Share of rare categories seen in the real evaluation table that appear in the generated "
+        "table"
+    ),
     "slice_tvd": "Average mismatch of other categories inside rare-category slices",
     "max_triple_tvd": "Largest mismatch among three-way category combinations",
     "mean_triple_tvd": "Average mismatch among three-way category combinations",
     "max_conditional_tvd": "Largest mismatch of one category given the other two",
     "mean_conditional_tvd": "Average mismatch of one category given the other two",
-    "max_pair_contrast": "Extra three-way mismatch beyond the worst pairwise projection (not pure interaction)",
-    "ref_max_abs_lambda_gap": "Largest absolute co-exceedance gap under shared reference thresholds (screen over q/side/direction)",
-    "ref_mean_abs_lambda_gap": "Average absolute co-exceedance gap under shared reference thresholds (screen over q/side/direction)",
-    "rank_max_abs_lambda_gap": "Largest absolute co-exceedance gap under side-specific rank thresholds (screen over q/side/direction)",
-    "rank_mean_abs_lambda_gap": "Average absolute co-exceedance gap under side-specific rank thresholds (screen over q/side/direction)",
+    "max_pair_contrast": (
+        "Extra three-way mismatch beyond the worst pairwise projection (not pure "
+        "interaction)"
+    ),
+    "ref_max_abs_lambda_gap": (
+        "Largest absolute co-exceedance gap under shared reference thresholds (screen over "
+        "q/side/direction)"
+    ),
+    "ref_mean_abs_lambda_gap": (
+        "Average absolute co-exceedance gap under shared reference thresholds (screen over "
+        "q/side/direction)"
+    ),
+    "rank_max_abs_lambda_gap": (
+        "Largest absolute co-exceedance gap under side-specific rank thresholds (screen over "
+        "q/side/direction)"
+    ),
+    "rank_mean_abs_lambda_gap": (
+        "Average absolute co-exceedance gap under side-specific rank thresholds (screen over "
+        "q/side/direction)"
+    ),
 }
 
 _DIRECTION_ARROW = {"lower": "↓", "higher": "↑"}

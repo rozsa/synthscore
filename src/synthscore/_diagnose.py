@@ -14,9 +14,7 @@ from ._stats import bootstrap_ks_cutoff
 from .metrics import (
     conditional,
     copies,
-    higher_order as higher_order_metric,
     joint,
-    joint_tails as joint_tails_metric,
     marginal,
     numeric_grid,
     numeric_profiles,
@@ -24,6 +22,14 @@ from .metrics import (
     pair_calibration,
     pair_localization,
     point_mass,
+)
+from .metrics import (
+    higher_order as higher_order_metric,
+)
+from .metrics import (
+    joint_tails as joint_tails_metric,
+)
+from .metrics import (
     rare_slices as rare_slices_metric,
 )
 from .metrics._base import MetricReport, _ks_selection

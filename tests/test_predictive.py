@@ -1,13 +1,16 @@
 import numpy as np
 import pandas as pd
 import pytest
+
 from synthscore import TableSchema, predictive
 
 
 def test_c2st_detects_shift_and_retains_counts():
     rng=np.random.default_rng(3)
     r=pd.DataFrame({'x':rng.normal(size=200),'cat':['a','b']*100})
-    s=r.copy(); s['x']+=8; s['cat']='new'
+    s=r.copy()
+    s['x']+=8
+    s['cat']='new'
     schema=TableSchema(['x'],['cat'])
     result=predictive.c2st(r,s,schema,learners=('linear','tree'),n_permutations=99,exchangeable=True)
     assert (result.scores.auc>.95).all()
@@ -22,9 +25,11 @@ def test_c2st_detects_shift_and_retains_counts():
 def test_utility_class_loss_and_regression():
     rng=np.random.default_rng(0)
     def draw(n):
-        x=rng.normal(size=n); return pd.DataFrame({'x':x,'y':2*x,'c':np.where(x>0,'p','n')})
+        x=rng.normal(size=n)
+        return pd.DataFrame({'x':x,'y':2*x,'c':np.where(x>0,'p','n')})
     r,s,h=draw(200),draw(200),draw(150)
-    s['c']='p'; s['y']=rng.normal(size=200)
+    s['c']='p'
+    s['y']=rng.normal(size=200)
     schema=TableSchema(['x','y'],['c'])
     result=predictive.utility(r,s,h,schema,targets=['y','c'],learners=('linear',))
     y,c=result.scores.iloc[0],result.scores.iloc[1]
@@ -37,7 +42,12 @@ def test_utility_class_loss_and_regression():
 
 def test_missing_support_and_independent_preprocessing():
     r=pd.DataFrame({'x':[np.nan]*40,'c':['a']*40,'y':np.arange(40.)})
-    s=r.copy(); s['x']=1.; s['c']='new'; h=r.copy(); h['c']='unseen'; h['y']=np.nan
+    s=r.copy()
+    s['x']=1.
+    s['c']='new'
+    h=r.copy()
+    h['c']='unseen'
+    h['y']=np.nan
     schema=TableSchema(['x','y'],['c'],target='y')
     report=predictive.utility(r,s,h,schema,learners=('linear',))
     assert report.scores.status.iloc[0]=='insufficient_support'
@@ -69,7 +79,8 @@ def test_xor_and_unequal_counts_reproducible():
 def test_rule_raw_decode_and_group_ablation():
     rng=np.random.default_rng(1)
     r=pd.DataFrame({'x':rng.normal(size=200),'y':rng.normal(size=200),'g':rng.choice(['a','b'],200)})
-    s=r.copy(); s['x']+=3
+    s=r.copy()
+    s['x']+=3
     schema=TableSchema(['x','y'],['g'])
     report=predictive.c2st(
         r,s,schema,learners=('tree','forest'),n_train=80,n_test=80,seed=0,
@@ -118,7 +129,8 @@ def test_sparse_categorical_support_warning():
     n=120
     g=np.array(['A']*110+['B']*8+['rare']*2)
     r=pd.DataFrame({'x':rng.normal(size=n),'g':g})
-    s=r.copy(); s.loc[s.g=='rare','g']='A'
+    s=r.copy()
+    s.loc[s.g=='rare','g']='A'
     schema=TableSchema(['x'],['g'])
     report=predictive.c2st(r,s,schema,learners=('linear',),n_train=50,n_test=50,importance_repeats=0)
     warnings=report.metadata['warnings']
@@ -127,7 +139,8 @@ def test_sparse_categorical_support_warning():
 
 
 def test_dependency_profile_single_vs_all_curves():
-    """XOR needs both features: multivariate gain > 0 on real; synth parity flip hurts all-predictor."""
+    """XOR needs both features: multivariate gain > 0 on real
+    synth parity flip hurts all-predictor."""
     rng = np.random.default_rng(7)
 
     def draw(n, flip=0):
@@ -226,7 +239,9 @@ def test_dependency_profile_empty_target_and_tie_break_and_cap():
 
 
 def test_summarize_dependency_profiles_hybrid():
-    """Task strata from trtr_gain; optional caller bins; worst list per learner."""
+    """Task strata from trtr_gain
+    optional caller bins
+    worst list per learner."""
     rng = np.random.default_rng(11)
 
     def xor(n, flip=0):
@@ -265,7 +280,7 @@ def test_summarize_dependency_profiles_hybrid():
     assert summary.groups.n_targets.sum() == summary.metadata["n_ok"] == 4
     # Zero-count cells appear when complete_grid=True.
     assert (summary.groups.n_targets == 0).any()
-    # Worst is per learner (2 learners × up to worst_k).
+    # Worst is per learner (2 learners x up to worst_k).
     assert summary.metadata["n_learners_in_worst"] == 2
     assert set(summary.worst.learner) == {"forest", "linear"}
     assert summary.worst.groupby("learner").size().eq(2).all()

@@ -42,7 +42,10 @@ def test_t_copula_gap_exceeds_gaussian_null():
     ctx = gap.details["joint_tail_context"]
     assert ctx.loc[ctx["threshold_mode"] == "reference", "n_eligible"].item() > 0
     assert gap.scores["joint_tail.ref_max_abs_lambda_gap"] > null.scores["joint_tail.ref_max_abs_lambda_gap"]
-    assert gap.scores["joint_tail.rank_max_abs_lambda_gap"] > null.scores["joint_tail.rank_max_abs_lambda_gap"]
+    assert (
+        gap.scores["joint_tail.rank_max_abs_lambda_gap"]
+        > null.scores["joint_tail.rank_max_abs_lambda_gap"]
+    )
     assert gap.scores["joint_tail.ref_max_abs_lambda_gap"] > 0.05
     # Spearman association alone need not isolate the same finite-q weakness.
     joint = ss.joint.evaluate(real, synth, schema)

@@ -16,7 +16,7 @@ TABLES = (
 )
 
 # Matched compare uses stratum-level HO conditionals under common real-mass weights.
-MATCHED_TABLES = TABLES + ("higher_order_stratum_coverage",)
+MATCHED_TABLES = (*TABLES, "higher_order_stratum_coverage")
 
 _MASS_COLUMNS = (
     "matched_mass_fraction",
@@ -214,7 +214,10 @@ def matched_coverage(reports, baseline):
                         measured_b = group["value_baseline"]
                     direction = -1 if metric in SCORES and SCORES[metric].better == "higher" else 1
 
-                    def _row(metric_name, cand, base, *, mass_weighted, direction=direction):
+                    def _row(
+                        metric_name, cand, base, *, mass_weighted, direction=direction,
+                        group=group, generator=generator, seed=seed,
+                    ):
                         matched_value, matched_baseline, error_delta, n_matched = _matched_effect(
                             cand, base, group, direction=direction, mass_weighted=mass_weighted,
                         )

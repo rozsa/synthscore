@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from synthscore.reporting._findings import (
@@ -21,6 +20,7 @@ from synthscore.reporting._findings import (
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
+from localization.characterize import rank_findings  # noqa: E402
 from localization.fixtures import (  # noqa: E402
     AFFINE,
     CB,
@@ -32,7 +32,6 @@ from localization.fixtures import (  # noqa: E402
     means,
     tail_stats,
 )
-from localization.characterize import characterize_pair, rank_findings  # noqa: E402
 from localization.score import score_trial  # noqa: E402
 
 

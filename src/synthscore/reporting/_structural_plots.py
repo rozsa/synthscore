@@ -149,7 +149,7 @@ def plot_cluster_scatters(
     reference_name: str | None = None,
     figsize: tuple[float, float] | None = None,
 ):
-    """Aligned 1×K cluster scatters (same limits, square panels)."""
+    """Aligned 1 x K cluster scatters (same limits, square panels)."""
     require_matplotlib()
     import matplotlib.pyplot as plt
 
@@ -250,7 +250,7 @@ def plot_tail_scatters(
     lim: tuple[float, float] = (-9.5, 9.5),
     figsize: tuple[float, float] | None = None,
 ):
-    """Aligned 1×K scatters with a shared central-region box."""
+    """Aligned 1 x K scatters with a shared central-region box."""
     require_matplotlib()
     import matplotlib.pyplot as plt
 
@@ -298,17 +298,14 @@ def plot_conditional_boxplots(
     reference_name: str | None = None,
     figsize: tuple[float, float] | None = None,
 ):
-    """Aligned 1×K stratum boxplots for a numeric outcome."""
+    """Aligned 1 x K stratum boxplots for a numeric outcome."""
     require_matplotlib()
     import matplotlib.pyplot as plt
 
     names = list(tables)
     colors = colors or {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}
     reference_name = reference_name or names[0]
-    labels = [
-        "".join(map(str, key if not isinstance(key, tuple) else key))
-        for key in stratum_order
-    ]
+    labels = ["".join(map(str, key)) for key in stratum_order]
     width = figsize[0] if figsize else max(3.4 * len(names), 6.0)
     height = figsize[1] if figsize else 3.6
     fig, axs = plt.subplots(
@@ -358,7 +355,7 @@ def plot_metric_bars(
     reference: str | None = None,
     figsize: tuple[float, float] | None = None,
 ):
-    """Aligned 1×K bar panels for comparable metrics (shared category order)."""
+    """Aligned 1 x K bar panels for comparable metrics (shared category order)."""
     require_matplotlib()
     import matplotlib.pyplot as plt
 

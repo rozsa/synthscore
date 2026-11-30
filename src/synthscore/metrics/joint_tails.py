@@ -111,7 +111,7 @@ def _lambda_row(
 ) -> dict[str, float | int | str]:
     if not np.isfinite(t_x) or not np.isfinite(t_y):
         return dict(
-            status="undefined", n_total=int(len(x)), n_cond=0, n_joint=0,
+            status="undefined", n_total=len(x), n_cond=0, n_joint=0,
             lambda_hat=np.nan, joint_p=np.nan, marginal_y_p=np.nan,
             threshold_x=t_x, threshold_y=t_y,
         )
@@ -119,7 +119,7 @@ def _lambda_row(
     joint = cond & _side_mask(y, t_y, side=side)
     n_cond = int(cond.sum())
     n_joint = int(joint.sum())
-    n_total = int(len(x))
+    n_total = len(x)
     marginal_y = float(_side_mask(y, t_y, side=side).mean()) if n_total else np.nan
     if n_cond < min_cond:
         return dict(
@@ -223,7 +223,7 @@ def evaluate(
 ) -> MetricReport:
     """Finite-q co-exceedance gaps for numeric pairs.
 
-    Per-mode max/mean scores screen over eligible quantile × side × direction
+    Per-mode max/mean scores screen over eligible quantile x side x direction
     cells; use ``joint_tail_pairs`` to localize. Only scores for requested
     ``modes`` are returned (registry still lists all four).
 

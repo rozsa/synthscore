@@ -4,7 +4,7 @@ Reference (or real, when reference is omitted) defines which categorical levels
 are rare. Levels at or below ``max_mass`` on that definition table are eligible.
 Missingness is handled by the marginal/missing metrics and is excluded here.
 
-Per-level ``observation`` is a presence–absence label on evaluation counts:
+Per-level ``observation`` is a presence-absence label on evaluation counts:
 ``real_only``, ``unobserved``, ``synth_only``, ``both_observed``. Labels
 describe sample support, not population failure. A perfect generator can still
 omit a rare category by chance: ``P(N=0)=(1-p)^n``. ``rare.missed_rate`` /
@@ -115,7 +115,7 @@ def _level_row(
         (np.isfinite(expected_real) and expected_real < low_power_expected)
         or (np.isfinite(expected_synth) and expected_synth < low_power_expected)
     )
-    # Neutral presence–absence on evaluation counts (not inferential).
+    # Neutral presence-absence on evaluation counts (not inferential).
     if c_r > 0 and c_s == 0:
         observation = "real_only"
     elif c_r == 0 and c_s == 0:

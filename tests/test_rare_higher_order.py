@@ -272,7 +272,7 @@ def test_matched_stratum_coverage_uses_common_real_mass():
     miss_pen = paired.loc[("missing", "higher_order.penalized_conditional_tvd")]
     assert miss_pen.n_matched == miss_pen.n_applicable == 6
     assert miss_pen.matched_mass_fraction == pytest.approx(1.0)
-    assert miss_pen.error_delta == pytest.approx(0.4)  # mass 0.4 × penalty 1 on three dirs / 3
+    assert miss_pen.error_delta == pytest.approx(0.4)  # mass 0.4 x penalty 1 on three dirs / 3
     flip_pen = paired.loc[("flip", "higher_order.penalized_conditional_tvd")]
     assert flip_pen.error_delta > flip.error_delta
     # Non-HO paired rows leave mass fractions undefined.

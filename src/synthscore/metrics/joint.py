@@ -178,7 +178,9 @@ def _coverage_status(applicable: bool, enough_synth: bool, value: float) -> str:
     return "valid"
 
 
-def _coverage(pairs: pd.DataFrame, real: pd.DataFrame, synth: pd.DataFrame, numerical: list[str]) -> pd.DataFrame:
+def _coverage(
+    pairs: pd.DataFrame, real: pd.DataFrame, synth: pd.DataFrame, numerical: list[str],
+) -> pd.DataFrame:
     """Per-pair applicability for association gaps and pair TVD.
 
     Coverage separates mathematical status from legacy association penalties:

@@ -7,7 +7,7 @@ TabGenEval is optional: when missing, SDMetrics and SynthScore still run.
 
     pip install -e . "sdmetrics==0.33.1"
     # optional: git+https://github.com/granica-ai/tabgen-eval.git@2c66c1f7...
-    PYTHONPATH=src python benchmarks/compare_rare_higher_order.py docs/results/rare_higher_order_compare_20261130
+    PYTHONPATH=src python benchmarks/compare_rare_higher_order.py /tmp/synthscore-rare-xor
 """
 
 from __future__ import annotations
@@ -236,7 +236,7 @@ def main():
     parser.add_argument("output", type=Path, help="New or existing results directory")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    trials, summary = run_trials(args.output)
+    _trials, summary = run_trials(args.output)
     env = {
         "seed": SEED,
         "n": N,

@@ -310,7 +310,7 @@ def utility(
         features = [c for c in schema.columns if c != target]
         primary = "accuracy" if classification else "r2"
 
-        def observed(df: pd.DataFrame) -> pd.Series:
+        def observed(df: pd.DataFrame, target=target, classification=classification) -> pd.Series:
             return df[target].ne(MISSING) if classification else df[target].notna()
 
         real_obs = real_p.loc[observed(real_p)]
@@ -392,7 +392,9 @@ def utility(
                             "source": source,
                             "class": label,
                             "test_count": int(mask.sum()),
-                            "recall": float(np.mean(prediction[mask] == truth[mask])) if mask.any() else np.nan,
+                            "recall": (
+                                float(np.mean(prediction[mask] == truth[mask])) if mask.any() else np.nan
+                            ),
                             "train_present": label in train_classes,
                         })
                     for key, value in metrics.items():
@@ -481,11 +483,12 @@ def utility(
                         row[key] = value
                     curve_rows.append(row)
 
-            def _get(source: str, budget: str) -> float:
-                return float(primary_by_source[source].get(budget, np.nan))
+            def _get(source: str, budget: str, scores=primary_by_source) -> float:
+                return float(scores[source].get(budget, np.nan))
 
-            trtr_u, trtr_s, trtr_a = _get("trtr", "unconditional"), _get("trtr", "single"), _get("trtr", "all")
-            tstr_u, tstr_s, tstr_a = _get("tstr", "unconditional"), _get("tstr", "single"), _get("tstr", "all")
+            budgets = ("unconditional", "single", "all")
+            trtr_u, trtr_s, trtr_a = (_get("trtr", budget) for budget in budgets)
+            tstr_u, tstr_s, tstr_a = (_get("tstr", budget) for budget in budgets)
             profile_rows.append(_empty_profile(
                 **base, **ref_fields, learner=learner, n_features=len(features),
                 primary_metric=primary,
@@ -503,7 +506,7 @@ def utility(
                 delta_single=tstr_s - trtr_s if np.isfinite(tstr_s) and np.isfinite(trtr_s) else np.nan,
                 delta_gain=(
                     (tstr_a - tstr_s) - (trtr_a - trtr_s)
-                    if np.isfinite(tstr_a) and np.isfinite(tstr_s) and np.isfinite(trtr_a) and np.isfinite(trtr_s)
+                    if np.isfinite([tstr_a, tstr_s, trtr_a, trtr_s]).all()
                     else np.nan
                 ),
             ))
@@ -527,13 +530,14 @@ def utility(
         ),
         "max_singles": max_singles,
     }
-    profiles = pd.DataFrame(profile_rows, columns=_PROFILE_COLUMNS) if dependency_profile else pd.DataFrame(columns=_PROFILE_COLUMNS)
+    profiles = pd.DataFrame(profile_rows if dependency_profile else [], columns=_PROFILE_COLUMNS)
     curves = pd.DataFrame(curve_rows) if curve_rows else pd.DataFrame(columns=_CURVE_COLUMNS)
     if not curves.empty:
         for col in _CURVE_COLUMNS:
             if col not in curves.columns:
                 curves[col] = np.nan
-        curves = curves[[c for c in _CURVE_COLUMNS if c in curves.columns] + [c for c in curves.columns if c not in _CURVE_COLUMNS]]
+        extra_columns = [c for c in curves.columns if c not in _CURVE_COLUMNS]
+        curves = curves[[*_CURVE_COLUMNS, *extra_columns]]
     return UtilityReport(
         pd.DataFrame(score_rows),
         pd.DataFrame(per_row_rows),
@@ -639,7 +643,7 @@ def summarize_dependency_profiles(
         **per learner** (never pooled across learners). Discovery list, not a taxonomy.
 
     Groups
-        Observed ``learner × stratum × dependency_class`` cells by default. Set
+        Observed ``learner x stratum x dependency_class`` cells by default. Set
         ``complete_grid=True`` to include zero-count combinations.
     """
     empty_labeled, empty_groups, empty_worst = _empty_summary_frames(stratum_name)
@@ -683,7 +687,7 @@ def summarize_dependency_profiles(
             metadata={
                 **base_meta,
                 "n_ok": 0,
-                "n_dropped_status": int(len(frame)),
+                "n_dropped_status": len(frame),
                 "thresholds_source": None,
             },
         )
@@ -765,7 +769,7 @@ def summarize_dependency_profiles(
             "one_enough": lo,
             "needs_several": hi,
             "thresholds_source": thresh_source,
-            "n_ok": int(len(ok)),
+            "n_ok": len(ok),
             "n_dropped_status": int(len(frame) - len(ok)),
             "n_learners_in_worst": int(ok["learner"].nunique()),
         },

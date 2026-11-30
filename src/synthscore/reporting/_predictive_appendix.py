@@ -87,7 +87,8 @@ def collect_c2st_appendix(
     opts = _options(predictive_c2st)
     notes: list[str] = [
         "Experimental C2ST appendix (opt-in). AUC is a discovery pointer, not a quality grade.",
-        "Do not average these values with TVD/KS. Pair categorical support warnings with marginal.cat_* scores.",
+        "Do not average these values with TVD/KS. "
+        "Pair categorical support warnings with marginal.cat_* scores.",
     ]
     rows: list[dict] = []
     use_seeds = opts["by_seed"] and bool(report.seed_samples)
@@ -155,7 +156,10 @@ def write_c2st_appendix_pages(pdf, report_title: str, scores: pd.DataFrame, note
     show_p = scores["p_holm"].notna().any()
     show_seed = scores["seed"].notna().any()
     columns = ["generator"] + (["seed"] if show_seed else []) + ["learner", "auc", "auc_excess", "accuracy"]
-    headers = ["Generator"] + (["Seed"] if show_seed else []) + ["Learner", "AUC", "AUC−0.5", "Accuracy"]
+    headers = (
+        ["Generator"] + (["Seed"] if show_seed else [])
+        + ["Learner", "AUC", "AUC\N{MINUS SIGN}0.5", "Accuracy"]
+    )
     if show_p:
         columns += ["p_holm", "p_values_status"]
         headers += ["Holm p", "p status"]

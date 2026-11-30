@@ -20,7 +20,6 @@ from ._findings import (
     write_findings_pages,
     write_spike_zoom_pages,
 )
-from ._structural import collect_structural_findings
 from ._overview import (
     PAGE_DEFAULT,
     PAGE_DISTRIBUTIONS,
@@ -67,6 +66,7 @@ from ._shared import (
     write_grid_pages,
     write_note_pages,
 )
+from ._structural import collect_structural_findings
 
 # Re-exported for tests and callers that import page constants from this module.
 __all__ = [

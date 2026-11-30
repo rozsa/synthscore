@@ -105,15 +105,15 @@ def tree_rules(
         right_r = decode_clause(spec, ">", thr)
         walk(
             tree.tree_.children_left[node],
-            path_t + [left_t],
-            path_r + [left_r],
-            cols + [spec.column],
+            [*path_t, left_t],
+            [*path_r, left_r],
+            [*cols, spec.column],
         )
         walk(
             tree.tree_.children_right[node],
-            path_t + [right_t],
-            path_r + [right_r],
-            cols + [spec.column],
+            [*path_t, right_t],
+            [*path_r, right_r],
+            [*cols, spec.column],
         )
 
     walk(0, [], [], [])
