@@ -141,6 +141,74 @@ def _joint_tvd(ar: np.ndarray, br: np.ndarray, as_: np.ndarray, bs: np.ndarray, 
     return total_variation(p, q)
 
 
+_ASSOCIATION_METRIC = {
+    "num_num": "joint.num_num_spearman_mae",
+    "cat_cat": "joint.cat_cat_cramers_v_mae",
+    "num_cat": "joint.num_cat_eta_mae",
+}
+# Map pair association_status onto the shared coverage vocabulary.
+_ASSOCIATION_COVERAGE_STATUS = {
+    "undefined_real": "inapplicable_real",
+    "plausible_shortfall": "insufficient_synthetic",
+    "undefined_synth": "undefined",
+    "valid": "valid",
+}
+
+
+def _pair_usable_counts(real: pd.DataFrame, synth: pd.DataFrame, a: str, b: str, kind: str,
+                        numerical: list[str]) -> tuple[int, int]:
+    if kind == "num_num":
+        return (
+            int(real[[a, b]].notna().all(axis=1).sum()),
+            int(synth[[a, b]].notna().all(axis=1).sum()),
+        )
+    if kind == "num_cat":
+        numerical_col = a if a in numerical else b
+        return int(real[numerical_col].notna().sum()), int(synth[numerical_col].notna().sum())
+    return len(real), len(synth)
+
+
+def _coverage_status(applicable: bool, enough_synth: bool, value: float) -> str:
+    if not applicable:
+        return "inapplicable_real"
+    if not enough_synth:
+        return "insufficient_synthetic"
+    if not np.isfinite(value):
+        return "undefined"
+    return "valid"
+
+
+def _coverage(pairs: pd.DataFrame, real: pd.DataFrame, synth: pd.DataFrame, numerical: list[str]) -> pd.DataFrame:
+    """Per-pair applicability for association gaps and pair TVD.
+
+    Coverage separates mathematical status from legacy association penalties:
+    ``undefined_synth`` rows keep ``value`` as NaN here even when the legacy
+    mean treats the association as 0.
+    """
+    rows = []
+    for pair in pairs.itertuples():
+        nr, ns = _pair_usable_counts(real, synth, pair.a, pair.b, pair.kind, numerical)
+        association_status = _ASSOCIATION_COVERAGE_STATUS.get(pair.association_status, "undefined")
+        applicable = association_status != "inapplicable_real"
+        rows.append(dict(
+            metric=_ASSOCIATION_METRIC[pair.kind], a=pair.a, b=pair.b, kind=pair.kind,
+            strong=bool(pair.strong), applicable=applicable, status=association_status,
+            value=float(pair.defined_abs_diff) if association_status == "valid" else np.nan,
+            n_valid_real=nr, n_valid_synth=ns,
+        ))
+        tvd_status = _coverage_status(len(real) > 0, len(synth) > 0, pair.pair_tvd)
+        rows.append(dict(
+            metric="joint.pair_tvd", a=pair.a, b=pair.b, kind=pair.kind, strong=bool(pair.strong),
+            applicable=tvd_status != "inapplicable_real", status=tvd_status,
+            value=float(pair.pair_tvd) if tvd_status == "valid" else np.nan,
+            n_valid_real=len(real), n_valid_synth=len(synth),
+        ))
+    return pd.DataFrame(rows, columns=[
+        "metric", "a", "b", "kind", "strong", "applicable", "status", "value",
+        "n_valid_real", "n_valid_synth",
+    ])
+
+
 def evaluate(
     real: pd.DataFrame,
     synth: pd.DataFrame,
@@ -150,6 +218,7 @@ def evaluate(
     strong_thresholds: Mapping[str, float] | None = None,
     strong_reference: pd.DataFrame | None = None,
     association_policy: str = "legacy",
+    coverage: bool = False,
 ) -> MetricReport:
     """Pairwise dependence fidelity of ``synth`` relative to ``real``.
 
@@ -166,6 +235,8 @@ def evaluate(
     and synthetic association, their absolute difference, the bivariate TVD, and
     the ``strong``, ``synth_undefined`` and ``synth_shortfall_skipped`` flags.
     ``details["strong_summary"]`` counts total, strong and skipped pairs per kind.
+    With ``coverage=True``, ``details["joint_coverage"]`` records real-applicable
+    association and pair-TVD rows without changing legacy scores.
     """
     if association_policy not in {"legacy", "defined_only"}:
         raise ValueError("association_policy must be legacy or defined_only")
@@ -264,4 +335,7 @@ def evaluate(
                 association_policy=association_policy,
             )
         )
-    return MetricReport(scores=scores, details={"pairs": pairs, "strong_summary": pd.DataFrame(summary)})
+    details = {"pairs": pairs, "strong_summary": pd.DataFrame(summary)}
+    if coverage:
+        details["joint_coverage"] = _coverage(pairs, real, synth, num)
+    return MetricReport(scores=scores, details=details)

@@ -154,9 +154,10 @@ def evaluate_samples(
     checks cannot tell which data or model produced a table.
 
     Training rows are the reference for tail cutoffs and point masses. Copy
-    checks compare with the held-out rows, also when ``target`` is given. All
-    diagnostic detail is computed by default. Other keyword arguments are passed
-    to ``diagnose``.
+    checks compare with the held-out rows, also when ``target`` is given. Other
+    keyword arguments are passed to ``diagnose`` via :func:`compare_runs`.
+    Within each split, KS-triggered numeric follow-up is shared across
+    generators; pass ``full=True`` to skip screening.
 
     The usual scores pool all held-out inputs. Set ``per_input`` to also score
     each input's predicted distribution with :mod:`synthscore.metrics.per_input`.
@@ -168,7 +169,7 @@ def evaluate_samples(
         raise ValueError("the training rows of each split are always the reference")
     if per_input and not data.index.is_unique:
         raise ValueError("per_input needs a unique data index to name each input")
-    options = {"full": True, **diagnose_options}
+    options = dict(diagnose_options)
     positions, method, strata = read_splits(splits, len(data))
     runs = read_samples(samples, positions, schema, data.index, need_row=per_input)
     truth = None if target is None else read_target(target, positions, schema, data.index, per_input)

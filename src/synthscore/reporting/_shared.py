@@ -138,6 +138,19 @@ SCORE_SPAN = {
             "off_grid_rate",
             "exact_excess",
             "near_excess",
+            "missed_rate",
+            "mean_abs_gap",
+            "max_abs_gap",
+            "slice_tvd",
+            "max_triple_tvd",
+            "mean_triple_tvd",
+            "max_conditional_tvd",
+            "mean_conditional_tvd",
+            "max_pair_contrast",
+            "ref_max_abs_lambda_gap",
+            "ref_mean_abs_lambda_gap",
+            "rank_max_abs_lambda_gap",
+            "rank_mean_abs_lambda_gap",
         ),
         _SHARE,
     ),
@@ -154,6 +167,7 @@ SCORE_SPAN = {
         _RELATIVE,
     ),
     "cat_coverage": 1.0,  # a fraction where 1 is perfect, so show all of it
+    "level_coverage": 1.0,
 }
 # Smallest half-range of each gap's axis, centred on its ideal.
 MIN_SPAN = {
@@ -219,6 +233,20 @@ SCORE_MEANINGS = {
     "atom_error": "Error in each input's chance of an exact, often repeated value",
     "exact_excess": "Extra rows identical to training rows, compared with held-out rows",
     "near_excess": "Extra rows very close to training rows, compared with held-out rows",
+    "missed_rate": "Descriptive share of rare categories seen in real evaluation data that are absent from the generated table",
+    "mean_abs_gap": "Average absolute difference in rare-category frequencies",
+    "max_abs_gap": "Largest absolute difference in rare-category frequencies",
+    "level_coverage": "Share of rare categories seen in the real evaluation table that appear in the generated table",
+    "slice_tvd": "Average mismatch of other categories inside rare-category slices",
+    "max_triple_tvd": "Largest mismatch among three-way category combinations",
+    "mean_triple_tvd": "Average mismatch among three-way category combinations",
+    "max_conditional_tvd": "Largest mismatch of one category given the other two",
+    "mean_conditional_tvd": "Average mismatch of one category given the other two",
+    "max_pair_contrast": "Extra three-way mismatch beyond the worst pairwise projection (not pure interaction)",
+    "ref_max_abs_lambda_gap": "Largest absolute co-exceedance gap under shared reference thresholds (screen over q/side/direction)",
+    "ref_mean_abs_lambda_gap": "Average absolute co-exceedance gap under shared reference thresholds (screen over q/side/direction)",
+    "rank_max_abs_lambda_gap": "Largest absolute co-exceedance gap under side-specific rank thresholds (screen over q/side/direction)",
+    "rank_mean_abs_lambda_gap": "Average absolute co-exceedance gap under side-specific rank thresholds (screen over q/side/direction)",
 }
 
 _DIRECTION_ARROW = {"lower": "↓", "higher": "↑"}
@@ -816,6 +844,23 @@ SPECIAL_DETAIL_TABLES = {
     "wasserstein_regions",
     "marginal_coverage",
     "conditional_coverage",
+    "joint_coverage",
+    "rare_coverage",
+    "rare_levels",
+    "rare_slices",
+    "rare_context",
+    "rare_calibration",
+    "higher_order_coverage",
+    "higher_order_stratum_coverage",
+    "higher_order_triples",
+    "higher_order_conditionals",
+    "higher_order_cells",
+    "higher_order_strata",
+    "higher_order_target_gaps",
+    "higher_order_calibration",
+    "joint_tail_coverage",
+    "joint_tail_pairs",
+    "joint_tail_context",
     "metric_coverage",
     "matched_metric_coverage",
 }
@@ -826,7 +871,11 @@ def _coverage_notes(table: pd.DataFrame, notes: list[str], *, matched: bool) -> 
         return
     keys = ["_generator", "baseline", "metric"] if matched else ["_generator", "metric"]
     count = "n_matched" if matched else "n_valid"
-    totals = table.groupby(keys, sort=False)[[count, "n_applicable"]].sum().reset_index()
+    mass_col = "matched_mass_fraction" if matched and "matched_mass_fraction" in table.columns else None
+    agg = {count: "sum", "n_applicable": "sum"}
+    if mass_col is not None:
+        agg[mass_col] = "mean"
+    totals = table.groupby(keys, sort=False).agg(agg).reset_index()
     exceptions = totals[totals[count] < totals["n_applicable"]]
     heading = "Matched coverage" if matched else "Metric coverage"
     measure = "matched" if matched else "valid"
@@ -835,16 +884,37 @@ def _coverage_notes(table: pd.DataFrame, notes: list[str], *, matched: bool) -> 
             notes.append(f"{heading}: complete for all applicable checks.")
         return
     notes.append(f"{heading} shows {measure} / applicable checks across the displayed runs.")
+    if mass_col is not None and exceptions[mass_col].notna().any():
+        notes.append(
+            "Matched mass fractions use preferred real mass pooled across conditioning "
+            "directions (absolute mass sum may exceed 1; interpret fractions only)."
+        )
     for row in exceptions.to_dict("records"):
         model = row["_generator"]
         if matched:
             model = f"{model} vs {row['baseline']}"
-        notes.append(f"{model} · {row['metric']} · {row[count]}/{row['n_applicable']}")
+        line = f"{model} · {row['metric']} · {row[count]}/{row['n_applicable']}"
+        if mass_col is not None and pd.notna(row.get(mass_col)):
+            line += f" · mass {float(row[mass_col]):.2f}"
+        notes.append(line)
 
 
 def special_detail_notes(name, table, notes):
     """Render explicit per-run context; do not average incompatible partitions."""
-    if name in {"marginal_coverage", "conditional_coverage"}:
+    if name in {
+        "marginal_coverage", "conditional_coverage", "joint_coverage",
+        "rare_coverage", "higher_order_coverage", "higher_order_stratum_coverage",
+        "rare_levels", "rare_slices", "rare_context",
+        "higher_order_triples", "higher_order_conditionals",
+        "higher_order_cells", "higher_order_strata", "higher_order_target_gaps",
+        "joint_tail_coverage", "joint_tail_pairs", "joint_tail_context",
+    }:
+        return
+    if name in {"rare_calibration", "higher_order_calibration"}:
+        notes.append(
+            f"{label(name)}: descriptive matched-size null summaries; "
+            "not a formal hypothesis test."
+        )
         return
     if name in {"metric_coverage", "matched_metric_coverage"}:
         _coverage_notes(table, notes, matched=name == "matched_metric_coverage")

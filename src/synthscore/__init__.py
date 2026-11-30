@@ -8,7 +8,9 @@ from ._samples import make_splits
 from .metrics import (
     conditional,
     copies,
+    higher_order,
     joint,
+    joint_tails,
     marginal,
     numeric_grid,
     numeric_profiles,
@@ -17,6 +19,8 @@ from .metrics import (
     pair_localization,
     per_input,
     point_mass,
+    predictive,
+    rare_slices,
 )
 from .metrics._base import MetricReport, ScoreSpec
 from .schema import MISSING, TableSchema
@@ -33,7 +37,9 @@ __all__ = [
     "copies",
     "diagnose",
     "evaluate_samples",
+    "higher_order",
     "joint",
+    "joint_tails",
     "make_splits",
     "marginal",
     "numeric_grid",
@@ -43,7 +49,9 @@ __all__ = [
     "pair_localization",
     "per_input",
     "point_mass",
+    "predictive",
     "preprocessing",
+    "rare_slices",
     "reporting",
 ]
 __version__ = "0.1.0.dev0"

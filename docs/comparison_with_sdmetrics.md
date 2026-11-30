@@ -14,6 +14,39 @@ pip install -e . "sdmetrics==0.33.1"
 python benchmarks/compare_sdmetrics.py
 ```
 
+## 2026-11-30 rare / XOR follow-up
+
+We ran matched rare-category deletion and XOR parity-flip simulators against
+SDMetrics 0.33.1 and SynthScore's opt-in `rare_slices` / `higher_order` probes
+(n=1000, 20 trials, seed 20261130). [Reproduction script](../benchmarks/compare_rare_higher_order.py)
+
+| Question | SDMetrics 0.33.1 | SynthScore |
+|---|---|---|
+| Was a rare category dropped? | `CategoryCoverage` falls when any real level is absent (here 1.000 → 0.667 for a three-level column). No rare-only aggregate. [CategoryCoverage](https://docs.sdv.dev/sdmetrics/data-metrics/quality/categorycoverage) | Opt-in `rare.missed_rate` / `rare.level_coverage` restrict coverage to reference-rare levels (0 → 1 and 1 → 0 here). |
+| Did rare mass change? | `TVComplement` dilutes the 2% cell into the full categorical TVD (0.982 → 0.970). Quality overall barely moves (0.983 → 0.978). | `rare.max_abs_gap` tracks the rare cell (0.005 → 0.021) while `marginal.cat_tvd` stays near null. |
+| Is three-way XOR broken? | Quality Report skips pairs without strong real association; standalone `ContingencySimilarity` on all three pairs stays ≈ 0.970 under null and flip. FAQ: no explicit 3+ column similarity. [ContingencySimilarity](https://docs.sdv.dev/sdmetrics/data-metrics/quality/contingencysimilarity) | Opt-in `higher_order.max_triple_tvd` and conditional `Z\|X,Y` go 0.03 → 1.0 and 0 → 1.0 while `joint.pair_tvd` stays ≈ 0.030. |
+
+Means from the recorded run:
+
+| | rare null | rare severe | XOR null | XOR severe |
+|---|---:|---:|---:|---:|
+| SDMetrics Quality overall | 0.983 | 0.978 | 0.983 | 0.982 |
+| SDMetrics CategoryCoverage (`c`) | 1.000 | 0.667 | — | — |
+| SDMetrics TVComplement (`c`) | 0.982 | 0.970 | — | — |
+| SDMetrics mean ContingencySimilarity | — | — | 0.970 | 0.970 |
+| SynthScore `rare.missed_rate` | 0.000 | 1.000 | — | — |
+| SynthScore `rare.max_abs_gap` | 0.005 | 0.021 | — | — |
+| SynthScore `joint.pair_tvd` | 0.031 | 0.043 | 0.030 | 0.030 |
+| SynthScore `higher_order.max_triple_tvd` | — | — | 0.030 | 1.000 |
+
+Rare absence needs a coverage-style score, not average TVD: `TVComplement`
+barely moved (0.982 → 0.970) while `CategoryCoverage` fell (1.000 → 0.667)
+and SynthScore `rare.missed_rate` went 0 → 1. XOR needs a triple or other
+higher-order probe; unconditional pairs miss it by design (mean
+ContingencySimilarity stayed 0.970; SynthScore triple TVD went 0.03 → 1.0).
+CategoryCoverage detects absence without isolating rarity. SynthScore's
+opt-in scores are distances (lower better), not Quality-style similarities.
+
 ## 2026-11-29 follow-up
 
 The original script still reproduces the tables below with SDMetrics 0.33.1.

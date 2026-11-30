@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from functools import partial
 from pathlib import Path
 from textwrap import wrap
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -13,7 +14,9 @@ from pandas.api.types import is_bool_dtype, is_numeric_dtype
 
 from .._compare import ComparisonReport
 from .._results import SCORES
+from ..schema import TableSchema
 from ._distributions import pooled_tables, write_distribution_pages
+from ._predictive_appendix import collect_c2st_appendix, write_c2st_appendix_pages
 from ._shared import (
     COLORS,
     INK,
@@ -298,6 +301,8 @@ def write_comparison_report(
     *,
     title: str = "Synthetic Data Quality Comparison",
     skip_perfect: bool = False,
+    schema: TableSchema | None = None,
+    predictive_c2st: bool | Mapping[str, Any] = False,
 ) -> Path:
     """Write aggregate scores and diagnostic plots from a comparison result.
 
@@ -311,7 +316,14 @@ def write_comparison_report(
     every run. It also omits other diagnostic plots that share one value across
     all runs. A generated value is omitted only if it matches the holdout.
     Install the reporting extra to render PDFs.
+
+    Set ``predictive_c2st=True`` (or a config mapping) to append an experimental
+    C2ST page. Uses ``report.schema`` when ``schema`` is omitted. Defaults stay
+    off. AUC is shown; p-values only when the mapping requests permutations and
+    the dependence guard allows.
     """
+    if predictive_c2st and schema is None and report.schema is None:
+        raise ValueError("predictive_c2st appendix requires schema=... or report.schema")
     pdf_pages, _ = require_matplotlib()
     names = list(report.reports)
     destination = Path(path)
@@ -346,5 +358,10 @@ def write_comparison_report(
                 lambda ax, chart: _plot(ax, chart, names),
                 width,
             )
+        if predictive_c2st:
+            scores, c2st_notes = collect_c2st_appendix(
+                report, schema=schema, predictive_c2st=predictive_c2st,
+            )
+            write_c2st_appendix_pages(pdf, title, scores, c2st_notes)
         write_note_pages(pdf, notes, report=title)
     return destination

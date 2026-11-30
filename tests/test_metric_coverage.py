@@ -63,6 +63,58 @@ def test_conditional_coverage_uses_metric_specific_real_and_reference_support():
     assert not rows.loc[("conditional.ks", "novel"), "applicable"]
 
 
+def test_joint_coverage_separates_undefined_association_from_pair_tvd():
+    real = pd.DataFrame({
+        "x": np.arange(20, dtype=float),
+        "y": np.arange(20, dtype=float),
+        "c": ["a"] * 10 + ["b"] * 10,
+    })
+    missing = real.assign(x=np.nan)
+    schema = TableSchema(numerical=["x", "y"], categorical=["c"])
+    old = diagnose(real, missing, schema, full=True)
+    new = diagnose(real, missing, schema, full=True, coverage=True)
+    pd.testing.assert_series_equal(pd.Series(old.scores), pd.Series(new.scores))
+    # Legacy mean replaces undefined synth association with 0, so the gap is |rho|.
+    assert old.scores["joint.num_num_spearman_mae"] == pytest.approx(1.0)
+    rows = new.details["joint_coverage"].set_index(["metric", "a", "b"])
+    assert rows.loc[("joint.num_num_spearman_mae", "x", "y"), "status"] == "undefined"
+    assert np.isnan(rows.loc[("joint.num_num_spearman_mae", "x", "y"), "value"])
+    assert rows.loc[("joint.pair_tvd", "x", "y"), "status"] == "valid"
+    assert rows.loc[("joint.pair_tvd", "x", "y"), "value"] == pytest.approx(
+        new.details["pairs"].set_index(["a", "b"]).loc[("x", "y"), "pair_tvd"]
+    )
+    assert rows.loc[("joint.num_cat_eta_mae", "x", "c"), "status"] == "undefined"
+    assert rows.loc[("joint.pair_tvd", "x", "c"), "status"] == "valid"
+    summary = new.details["metric_coverage"].set_index("metric")
+    assert summary.loc["joint.num_num_spearman_mae", "n_applicable"] == 1
+    assert summary.loc["joint.num_num_spearman_mae", "n_undefined"] == 1
+    assert summary.loc["joint.pair_tvd", "n_valid"] == 3
+
+
+def test_matched_joint_coverage_keeps_common_eligible_pairs():
+    real = pd.DataFrame({
+        "x": np.arange(12, dtype=float),
+        "y": np.arange(12, dtype=float) + 1,
+        "c": ["a", "b"] * 6,
+    })
+    schema = TableSchema(numerical=["x", "y"], categorical=["c"])
+    runs = {
+        "base": {0: real},
+        "shift": {0: real.assign(y=real.y + 2)},
+        "missing_x": {0: real.assign(x=np.nan)},
+    }
+    report = compare_runs(real, runs, schema, baseline="base", coverage=True, full=True)
+    paired = report.coverage_paired.set_index(["generator", "metric"])
+    shift_tvd = paired.loc[("shift", "joint.pair_tvd")]
+    missing_tvd = paired.loc[("missing_x", "joint.pair_tvd")]
+    assert shift_tvd.n_applicable == shift_tvd.n_matched == 3
+    # Missing x still has pair TVD on all three pairs; it does not shrink support.
+    assert missing_tvd.n_applicable == missing_tvd.n_matched == 3
+    missing_rho = paired.loc[("missing_x", "joint.num_num_spearman_mae")]
+    assert missing_rho.n_applicable == 1 and missing_rho.n_matched == 0
+    assert missing_rho.n_baseline_valid == 1
+
+
 
 def test_cross_validation_coverage_includes_zero_denominator_and_matched_counts(tmp_path):
     pytest.importorskip("matplotlib")

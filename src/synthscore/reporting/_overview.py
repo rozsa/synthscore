@@ -12,6 +12,7 @@ from ._shared import COLORS, new_page, plot_area_top
 
 # Large page titles. Prefix with the comparison heading when one is set.
 PAGE_FINDINGS = "Distributional findings"
+PAGE_STRUCTURAL = "Cluster geometry views"
 PAGE_RELATIVE = "Relative error comparison"
 PAGE_TABLES = "Summary tables"
 PAGE_OVERALL = "Overall scores"
@@ -30,11 +31,22 @@ def question_page_order(
     n_models: int,
     has_findings: bool,
     has_spike_details: bool,
+    has_spike_findings: bool | None = None,
+    has_cluster_geometry: bool = False,
 ) -> list[str]:
-    """Diagnostic pages before fold grids, in report order."""
+    """Diagnostic pages before fold grids, in report order.
+
+    ``has_spike_findings`` gates zoomed atom pages. When omitted, it follows
+    ``has_findings`` (legacy spike-only callers). ``has_cluster_geometry`` adds
+    shared-axis scatter drilldowns with reference envelopes.
+    """
+    if has_spike_findings is None:
+        has_spike_findings = has_findings
     pages: list[str] = []
     if has_findings:
         pages.append(PAGE_FINDINGS)
+    if has_cluster_geometry:
+        pages.append(PAGE_STRUCTURAL)
     if n_models == 2:
         pages.append(PAGE_RELATIVE)
     if n_models > 1:
@@ -42,7 +54,7 @@ def question_page_order(
     pages.append(PAGE_DISTRIBUTIONS)
     if has_spike_details:
         pages.append(PAGE_FIDELITY)
-    if has_findings:
+    if has_spike_findings:
         pages.append(PAGE_ZOOM)
     return pages
 

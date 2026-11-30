@@ -28,9 +28,10 @@ generator is trained. [Install notes](https://www.granica.ai/large-tabular-model
 |---|---|---|
 | How close are column and pair shapes? | Shape and Trend: equal-weight means of `1 − KS`, `1 − TVD`, and Pearson/contingency complements. [Fidelity guides](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/fidelity/index.html) | Per-type marginals, Spearman / Cramér's V / η gaps, all-pair and strong-pair joint TVD, signed cell contributions. |
 | Where did the discrepancy land? | Column, pair, conditional-slice, and concentration-radius detail tables. Fidelity detail is the first repetition. [Report API](https://www.granica.ai/large-tabular-models/tabgen-eval/reference/reports.html) | Rank-region Wasserstein contributions, atom-aware signed cells, fixed-reference tails, grid and boundary profiles. |
-| Are rare slices covered? | Conditional Shape/Trend and Recovery over rare observed slices; missing generated slices score 0. | Group counts and coverage for categorical levels; no general rare-slice aggregate. |
+| Are rare slices covered? | Conditional Shape/Trend and Recovery over rare observed slices; missing generated slices score 0. [Conditional fidelity](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/fidelity/conditional.html) | Opt-in `rare_slices`: reference-rare signed gaps; observation classes `real_only`/`unobserved`/`synth_only`/`both_observed`; descriptive missed-rate over real-observed levels only; companion-slice TVD. Not a calibrated failure score; see [rare_event_observation.md](rare_event_observation.md). Off by default. |
 | Is multivariate geometry wrong? | Precision, recall, density, coverage, and concentration in a shared encoded neighborhood. [PRDC](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/geometric-fidelity/prdc.html) | Geometry remains a separate pilot. Production scores are column- and pair-level. |
-| Can a detector separate sources? | Linear and nonlinear C2ST AUCs with real–real bands. [Detection](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/detection/index.html) | No classifier two-sample metric. Pair permutation tests a fitted partition under exchangeability. |
+| Can a detector separate sources? | Linear and nonlinear C2ST AUCs with real–real bands. [Detection](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/detection/index.html) | Opt-in predictive C2ST appendix; pair permutation tests a fitted partition under exchangeability. |
+| Is three-way XOR broken? | Unconditional Shape/Trend stay near null; conditional Trend and nonlinear C2ST can flag when three categoricals are present. | Opt-in `higher_order` triple and `Z\|X,Y` TVD; pair TVD stays near null. |
 | Does the generator reproduce training records? | DCR ratio, near-match rate, and reverse replication under training-fitted distance. [Memorization](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/memorization/index.html) | Exact and near-copy rates with holdout adjustment after schema normalization. |
 | Is downstream utility preserved? | Matched XGBoost MLE on the same held-out real rows. [MLE](https://www.granica.ai/large-tabular-models/tabgen-eval/metrics/utility/mle.html) | No train-on-synthetic suite. Fair CRPS scores generated predictive draws for known inputs. |
 | How are scores calibrated? | Repeated subset draws with candidate/reference means and 2.5–97.5 percentile bands. Memorization is point-only. [Methodology](https://www.granica.ai/large-tabular-models/tabgen-eval/methodology.html) | Opt-in bootstrap bands and fixed-reference permutation; coverage counts applicable components. |
@@ -144,6 +145,59 @@ checks as each package runs normally.
   because eligible rare numeric intervals also contributed. The six
   full-suite runs had no eligible rare slices at their smaller resolution.
 
+## 2026-11-30 rare / XOR follow-up
+
+Matched Rev 7 rare-category deletion and XOR parity flip (n=1000, 20 trials,
+seed 20261130) across TabGenEval `2c66c1f7`, SDMetrics 0.33.1, and SynthScore.
+[Reproduction script](../benchmarks/compare_rare_higher_order.py)
+
+```sh
+TABGEN_EVAL_CPU_CACHE=/tmp/tabgeneval-cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  python benchmarks/compare_rare_higher_order.py /tmp/synthscore-rare-xor
+```
+
+### Rare category (2% level deleted)
+
+| | severity 0 | severity 1 |
+|---|---:|---:|
+| TabGenEval Shape | 0.971 | 0.973 |
+| TabGenEval Trend | 0.948 | 0.948 |
+| TabGenEval `recovery_rare` | 0.825 | **0.000** |
+| TabGenEval `cond_shape_rare` | 0.875 | **0.000** |
+| SynthScore `rare.missed_rate` | 0.000 | **1.000** |
+| SynthScore `rare.max_abs_gap` | 0.005 | 0.021 |
+| SynthScore `marginal.cat_tvd` | 0.017 | 0.022 |
+
+Rare absence needs recovery/coverage-style scores, not average TVD:
+Shape/Trend and SynthScore `cat_tvd` barely moved, while `recovery_rare` /
+`cond_shape_rare` went to 0 and SynthScore `rare.missed_rate` went to 1.
+TabGenEval already covers this well when the rare slice is eligible. At
+smaller effective samples (`n_eff≈100`), `min_count=10` often marks a 2% cell
+ineligible, so rare aggregates become `NOT_APPLICABLE`; the n=1000 pools here
+usually kept the slice eligible.
+
+### XOR parity flip
+
+| | severity 0 | severity 1 |
+|---|---:|---:|
+| TabGenEval Shape | 0.975 | 0.975 |
+| TabGenEval Trend | 0.957 | 0.957 |
+| TabGenEval `cond_trend_all` | 0.965 | **0.000** |
+| TabGenEval nonlinear C2ST AUC | 0.512 | **1.000** |
+| TabGenEval linear C2ST AUC | 0.511 | 0.525 |
+| SynthScore `joint.pair_tvd` | 0.030 | 0.030 |
+| SynthScore `higher_order.max_triple_tvd` | 0.030 | **1.000** |
+| SynthScore `higher_order.max_pair_contrast` | 0.000 | **0.963** |
+
+XOR needs conditional/within-slice trend, a nonlinear detector, or an
+explicit triple probe; unconditional pairs miss it by design. Trend stayed
+0.957 and SynthScore `pair_tvd` stayed 0.030, while `cond_trend_all` went to
+0, nonlinear C2ST AUC went to 1.0, and SynthScore triple/conditional TVD went
+to 1.0 (pair contrast ≈ 0.96). Linear C2ST barely moved (0.511 → 0.525).
+TabGenEval can already flag this XOR via conditional Trend or nonlinear C2ST
+when three categoricals are present; SynthScore's opt-in `higher_order`
+matches that failure with an explicit triple contrast.
+
 ## Reports, roles, and raw diagnosis
 
 - **Inputs.** TabGenEval `train` is the generator's training set. Fidelity
@@ -171,10 +225,12 @@ checks as each package runs normally.
 
 ## Design implications
 
-Use TabGenEval for multivariate geometry, source detection, rare-slice
-screening, and downstream utility. Use SynthScore for values and signed
-discrepancies under a fixed reference, or for comparing multiple saved
-generators across matched runs. Report TabGenEval's selected row counts and
+Use TabGenEval for multivariate geometry, source detection, built-in rare-slice
+recovery / conditional Shape, XOR flagging via conditional Trend or nonlinear
+C2ST, and downstream utility. Use SynthScore for values and signed
+discrepancies under a fixed reference, opt-in rare-level / higher-order probes
+that match those same failure modes, or for comparing multiple saved generators
+across matched runs. Report TabGenEval's selected row counts and
 real–real bands alongside values; keep SynthScore's applicability
 denominator and distance conventions visible. Neither a good fidelity score
 nor a low training-copy rate establishes a privacy guarantee. These fixtures

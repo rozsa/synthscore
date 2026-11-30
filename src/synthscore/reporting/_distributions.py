@@ -13,8 +13,6 @@ from .._compare import ComparisonReport
 from ..schema import MISSING
 from ._shared import INK, MUTED, PAPER, RULE, new_page, plot_area_top, style_axis, write_grid_pages
 
-# Enough points that a value holding 0.1% of the rows still shows as a jump.
-_LEVELS = np.linspace(0.0, 1.0, 1001)
 _MOST_CATEGORIES = 10
 # Solid target first; dashed series stay visible when curves coincide.
 _DASHES = ("-", (0, (5, 1.6)), (0, (2.2, 1.4)), (0, (5, 1.4, 1.2, 1.4)))
@@ -35,9 +33,40 @@ def pooled_tables(
 
 
 def cumulative_curve(values: np.ndarray, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
-    """Steps giving the share of ``values`` at or below each point from ``low`` to ``high``."""
-    points = np.quantile(values, _LEVELS, method="inverted_cdf")
-    return np.r_[low, points, high], np.r_[0.0, _LEVELS, 1.0]
+    """Exact empirical CDF staircase for the share of ``values`` at or below each x.
+
+    Vertices include a horizontal run into each distinct sample value, then a
+    vertical jump to the new cumulative share, so atoms appear as true
+    discontinuities under ordinary line plots (no quantile-grid approximation).
+    """
+    data = np.sort(np.asarray(values, dtype=float).ravel())
+    data = data[np.isfinite(data)]
+    if data.size == 0:
+        return np.asarray([low, high], dtype=float), np.asarray([0.0, 0.0], dtype=float)
+    uniq, counts = np.unique(data, return_counts=True)
+    cdf = np.cumsum(counts) / data.size
+    x = np.empty(2 * len(uniq) + 2, dtype=float)
+    y = np.empty_like(x)
+    x[0], y[0] = low, 0.0
+    previous = 0.0
+    index = 1
+    for value, level in zip(uniq, cdf, strict=True):
+        x[index], y[index] = value, previous
+        index += 1
+        x[index], y[index] = value, level
+        index += 1
+        previous = float(level)
+    x[index], y[index] = high, previous
+    return x, y
+
+
+def empirical_cdf_at(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Exact ``P(X ≤ g)`` on ``grid`` via searchsorted (preserves atoms)."""
+    data = np.sort(np.asarray(values, dtype=float).ravel())
+    data = data[np.isfinite(data)]
+    if data.size == 0:
+        return np.zeros_like(grid, dtype=float)
+    return np.searchsorted(data, grid, side="right") / data.size
 
 
 def category_shares(tables: Mapping[str, pd.DataFrame], column: str) -> pd.DataFrame:
@@ -108,7 +137,9 @@ def plot_numeric_ecdf_with_diff(
     low = min(values.min() for values in filled)
     high = max(values.max() for values in filled)
     target_name = next(iter(tables))
-    grid = np.linspace(low, high, 401)
+    # Evaluate ΔCDF on the pooled sample values so jumps stay exact.
+    knots = np.unique(np.concatenate([values for values in observed.values() if values.size]))
+    grid = np.unique(np.r_[low, knots, high])
     curves: dict[str, np.ndarray] = {}
     for name, values in observed.items():
         if not values.size:
@@ -116,8 +147,8 @@ def plot_numeric_ecdf_with_diff(
         x, y = cumulative_curve(values, low, high)
         if name == target_name:
             ecdf_ax.fill_between(x, y, color=INK, alpha=0.07, zorder=1, lw=0)
-        ecdf_ax.plot(x, y, label=name, solid_capstyle="round", solid_joinstyle="round", **styles[name])
-        curves[name] = np.interp(grid, x, y, left=0.0, right=1.0)
+        ecdf_ax.plot(x, y, label=name, solid_capstyle="butt", solid_joinstyle="miter", **styles[name])
+        curves[name] = empirical_cdf_at(values, grid)
     margin = 0.02 * (high - low) or 0.5
     ecdf_ax.set_xlim(low - margin, high + margin)
     ecdf_ax.set_ylim(-0.02, 1.02)
@@ -131,10 +162,13 @@ def plot_numeric_ecdf_with_diff(
         if name == target_name:
             continue
         style = styles[name]
+        # Staircase ΔCDF on the same knots used for the ECDF jumps.
+        dx = np.repeat(grid, 2)[1:]
+        dy = np.repeat(cdf - target_cdf, 2)[:-1]
         diff_ax.plot(
-            grid,
-            cdf - target_cdf,
-            solid_capstyle="round",
+            dx,
+            dy,
+            solid_capstyle="butt",
             color=style["color"],
             linewidth=max(1.15, style.get("linewidth", 1.5) * 0.85),
             linestyle=style.get("linestyle", "-"),

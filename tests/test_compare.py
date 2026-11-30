@@ -65,3 +65,37 @@ def test_comparison_reuses_ks_cutoffs_when_reference_and_sample_sizes_match(monk
     left = result.reports["a"][0].details["checks"].loc[0, "ks_cutoff"]
     right = result.reports["b"][0].details["checks"].loc[0, "ks_cutoff"]
     assert left == right
+
+
+def test_comparison_shares_spike_follow_up_when_one_model_triggers():
+    rng = np.random.default_rng(0)
+    reference = pd.DataFrame({"payout": np.where(rng.random(400) < 0.4, 0.0, rng.lognormal(2, 0.5, 400))})
+    real = pd.DataFrame({"payout": np.where(rng.random(200) < 0.4, 0.0, rng.lognormal(2, 0.5, 200))})
+    faithful = pd.DataFrame({"payout": np.where(rng.random(200) < 0.4, 0.0, rng.lognormal(2, 0.5, 200))})
+    smeared = faithful.copy()
+    zero = smeared["payout"].eq(0)
+    smeared.loc[zero, "payout"] = rng.uniform(0.01, 0.15, int(zero.sum()))
+    schema = TableSchema(numerical=["payout"])
+
+    alone = compare_runs(
+        real, {"faithful": {0: faithful}}, schema, reference=reference, full=False,
+    )
+    assert "spikes" not in alone.reports["faithful"][0].details
+    assert alone.reports["faithful"][0].details["checks"].loc[0, "status"] == "skipped_within_baseline"
+
+    compared = compare_runs(
+        real,
+        {"faithful": {0: faithful}, "smeared": {0: smeared}},
+        schema,
+        reference=reference,
+        baseline="faithful",
+        full=False,
+    )
+    faithful_checks = compared.reports["faithful"][0].details["checks"].iloc[0]
+    smeared_checks = compared.reports["smeared"][0].details["checks"].iloc[0]
+    assert smeared_checks["status"] == "evaluated"
+    assert faithful_checks["status"] == "evaluated_shared"
+    assert "spikes" in compared.reports["faithful"][0].details
+    assert "spikes" in compared.reports["smeared"][0].details
+    assert compared.reports["faithful"][0].details["spikes"]["atom"].tolist() == [0.0]
+    assert compared.reports["smeared"][0].details["spikes"]["atom"].tolist() == [0.0]

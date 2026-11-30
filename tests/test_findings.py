@@ -18,6 +18,8 @@ from synthscore.reporting._cross_validation import (
 )
 from synthscore.reporting._findings import (
     SpikeFinding,
+    _finding_blurb,
+    _finding_stats_line,
     spike_findings,
     write_findings_pages,
     write_spike_zoom_pages,
@@ -65,6 +67,82 @@ def test_spike_findings_surface_large_mass_and_smear_gaps():
     assert found[0].generator == "blurred"
     assert found[0].atom == 0.0
     assert found[0].mass_gap == pytest.approx(-0.20)
+
+
+def test_spike_findings_do_not_cancel_opposing_fold_gaps():
+    details = _details(
+        [
+            {
+                "_generator": "swing",
+                "column": "y",
+                "atom": 0.0,
+                "mass_gap": -0.20,
+                "smear_gap": 0.22,
+                "retention": 0.40,
+                "band_width": 5.0,
+            },
+            {
+                "_generator": "swing",
+                "column": "y",
+                "atom": 0.0,
+                "mass_gap": 0.20,
+                "smear_gap": -0.22,
+                "retention": 1.60,
+                "band_width": 5.0,
+            },
+        ]
+    )
+    found = spike_findings(details, ["swing"])
+    assert len(found) == 1
+    # Signed means would be ~0; absolute mass / retention still surfaces the atom.
+    assert found[0].severity >= 0.20
+    assert abs(found[0].mass_gap) == pytest.approx(0.20)
+    assert found[0].mass_abs == pytest.approx(0.20)
+    assert found[0].mass_sign_conflict and found[0].smear_sign_conflict
+    blurb = _finding_blurb(found[0]).lower()
+    assert "fold-level signs disagree" in blurb
+    assert "majority-sign" in blurb
+    lifted = found[0].as_finding()
+    assert lifted.evidence.get("mass_sign_conflict") == 1.0
+    assert "Sign-unstable" in _finding_stats_line(lifted)
+
+
+def test_under_smear_alone_does_not_surface_without_mass_or_retention():
+    details = _details(
+        [
+            {
+                "_generator": "thin",
+                "column": "y",
+                "atom": 0.0,
+                "mass_gap": -0.01,
+                "smear_gap": -0.20,
+                "retention": 0.99,
+                "band_width": 1.0,
+            },
+        ]
+    )
+    assert spike_findings(details, ["thin"]) == []
+
+
+def test_underfill_smear_blurb_when_mass_finding_shows_negative_smear():
+    details = _details(
+        [
+            {
+                "_generator": "thin",
+                "column": "y",
+                "atom": 0.0,
+                "mass_gap": -0.20,
+                "smear_gap": -0.18,
+                "retention": 0.99,
+                "band_width": 1.0,
+            },
+        ]
+    )
+    found = spike_findings(details, ["thin"])
+    assert len(found) == 1
+    text = _finding_blurb(found[0]).lower()
+    assert "underfills nearby mass" in text
+    assert "excess mass nearby" not in text
 
 
 def test_spike_findings_ignore_references_not_listed_as_models():

@@ -13,7 +13,14 @@ import pandas as pd
 from .._evaluate import CrossValidationReport
 from .._results import SCORES, summarize_folds
 from ._distributions import pooled_tables, write_distribution_pages
-from ._findings import pooled_spike_details, spike_findings, write_findings_pages, write_spike_zoom_pages
+from ._findings import (
+    pooled_spike_details,
+    spike_findings,
+    write_cluster_geometry_pages,
+    write_findings_pages,
+    write_spike_zoom_pages,
+)
+from ._structural import collect_structural_findings
 from ._overview import (
     PAGE_DEFAULT,
     PAGE_DISTRIBUTIONS,
@@ -21,6 +28,7 @@ from ._overview import (
     PAGE_FINDINGS,
     PAGE_OVERALL,
     PAGE_RELATIVE,
+    PAGE_STRUCTURAL,
     PAGE_TABLES,
     PAGE_ZOOM,
     page_title,
@@ -68,6 +76,7 @@ __all__ = [
     "PAGE_FINDINGS",
     "PAGE_OVERALL",
     "PAGE_RELATIVE",
+    "PAGE_STRUCTURAL",
     "PAGE_TABLES",
     "PAGE_ZOOM",
     "question_page_order",
@@ -782,6 +791,7 @@ def write_cross_validation_report(
     title: str = "Synthetic Data Quality Comparison",
     skip_perfect: bool = False,
     preview_path: str | Path | None = None,
+    structural_findings: bool = True,
 ) -> Path:
     """Write a PDF that leads with the biggest differences between series.
 
@@ -799,11 +809,14 @@ def write_cross_validation_report(
     Asking many questions makes it more likely that some difference looks large
     by chance.
 
-    The report leads with spike findings (when large), a two-model relative
-    error page that replaces overall-score fold grids, summary tables (without
-    spike mass/smear rows already shown as findings/fidelity), pooled ECDFs with
-    signed CDF differences, point-mass fidelity bars, zoomed CDFs for surfaced
-    atoms, then paired slope pages and remaining non-spike gap panels.
+    The report leads with distributional findings (spike atoms plus fold-screened
+    structural kinds when present), a two-model relative error page that
+    replaces overall-score fold grids, summary tables (without spike mass/smear
+    rows already shown as findings/fidelity), pooled ECDFs with signed CDF
+    differences, point-mass fidelity bars, zoomed CDFs for surfaced spike atoms,
+    then paired slope pages and remaining non-spike gap panels. Structural
+    findings use descriptive cutoffs and overlapping-fold persistence screens;
+    they add no aggregate scores and are not formal confirmations.
 
     The first pages are two tables, one for overall scores and one for detailed
     gaps. The error of a series is its distance from the ideal value. Each row
@@ -863,6 +876,7 @@ def write_cross_validation_report(
                 notes,
                 skip_perfect,
                 limits,
+                structural_findings=structural_findings,
             )
         if preview_path is not None and pages:
             pages[0].savefig(preview_path, dpi=108, facecolor=PAPER)
@@ -944,6 +958,8 @@ def _write_question(
     notes: list[tuple[str, list[str]]],
     skip_perfect: bool,
     limits: Mapping[str, float],
+    *,
+    structural_findings: bool = True,
 ) -> list:
     """The summary page and plots for one comparison."""
     found: list[str] = []
@@ -976,7 +992,13 @@ def _write_question(
     subject = heading or PAGE_DEFAULT
     width = max(11.7, 2.2 * len(names))
     spike_details = pooled_spike_details(report, models)
-    findings = spike_findings(spike_details, models)
+    spike_items = spike_findings(spike_details, models)
+    structural_items = (
+        collect_structural_findings(report.folds, models) if structural_findings else []
+    )
+    findings = [item.as_finding() for item in spike_items] + list(structural_items)
+    findings.sort(key=lambda item: (-item.severity, item.kind, item.generator, item.region or ""))
+    cluster_items = [item for item in structural_items if item.kind == "cluster_geometry"]
     has_spike_details = not spike_details.empty and bool(spike_details["_generator"].isin(models).any())
     legend = _legend(report)
     tables = pooled_tables(list(report.folds.values()), names, report.target_label)
@@ -1012,6 +1034,17 @@ def _write_question(
             baseline=baseline,
             width=width,
         ),
+        PAGE_STRUCTURAL: lambda: write_cluster_geometry_pages(
+            pdf,
+            title,
+            titled(PAGE_STRUCTURAL),
+            f"{header}\nPooled holdout and generated rows for fold-screened "
+            f"cluster-geometry findings (descriptive; not formal confirmation).",
+            cluster_items,
+            tables,
+            colors,
+            width,
+        ),
         PAGE_RELATIVE: write_relative,
         PAGE_TABLES: lambda: _write_summary_table_pages(
             pdf, title, subject, header, scores, gaps, names, models, colors, total
@@ -1045,7 +1078,7 @@ def _write_question(
             f"{header}\n"
             f"Zoomed to surfaced atoms. Black: {report.target_label.lower()}. "
             "Lower panel: generated CDF minus target.",
-            findings,
+            spike_items,
             tables,
             colors,
             width,
@@ -1055,6 +1088,8 @@ def _write_question(
         n_models=len(models),
         has_findings=bool(findings),
         has_spike_details=has_spike_details,
+        has_spike_findings=bool(spike_items),
+        has_cluster_geometry=bool(cluster_items),
     ):
         pages += writers[page]()
 

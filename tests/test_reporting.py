@@ -630,9 +630,14 @@ def test_the_cumulative_curve_shows_a_repeated_value_as_a_jump():
     x, y = cumulative_curve(values, -1.0, 2000.0)
     assert (x[0], y[0], x[-1], y[-1]) == (-1.0, 0.0, 2000.0, 1.0)
     assert np.all(np.diff(x) >= 0) and np.all(np.diff(y) >= 0)
+    # Exact empirical staircase: atom at 0 is a vertical jump of 40/100.
+    zero_ys = y[x == 0.0]
+    assert zero_ys.size >= 2
+    assert zero_ys.min() == pytest.approx(0.0)
+    assert zero_ys.max() == pytest.approx(0.4)
     for point in (0.0, 1.5, 2.0, 999.0, 1000.0):
         shown = y[x <= point].max()
-        assert shown == pytest.approx((values <= point).mean(), abs=1.5e-3)
+        assert shown == pytest.approx((values <= point).mean())
 
 
 def test_category_shares_keep_new_categories_and_group_the_rare_ones():

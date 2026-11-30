@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: SynthScore
+message: If you use SynthScore, please cite it as below.
+type: software
+authors:
+  - family-names: Akhound-Sadegh
+    given-names: Rozhan
+license: MIT
+repository-code: https://github.com/rozsa/synthscore
+abstract: >
+  Fine-grained diagnostics for understanding and improving tabular generative
+  models. SynthScore provides distributional screens, localized comparisons,
+  and visual reports for synthetic tabular data.
+keywords:
+  - synthetic data
+  - tabular generative models
+  - evaluation
+  - diagnostics
+version: 0.1.0.dev0

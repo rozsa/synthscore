@@ -104,10 +104,12 @@ def test_one_column_and_parameter_validation():
         ss.pair_calibration.evaluate(ref, ref, schema, reference=ref, n_resamples=0)
 
 
-def test_compare_runs_full_default_even_when_ks_matches():
+def test_compare_runs_full_opt_in_when_ks_matches():
     ref = pd.DataFrame({"x": [0.0, 0.0, 1.0, 2.0] * 20})
     schema = ss.TableSchema(numerical=["x"])
-    report = ss.compare_runs(ref, {"copy": {0: ref}}, schema)
+    screened = ss.compare_runs(ref, {"copy": {0: ref}}, schema)
+    assert "spikes" not in screened.reports["copy"][0].details
+    report = ss.compare_runs(ref, {"copy": {0: ref}}, schema, full=True)
     assert "spikes" in report.reports["copy"][0].details
 
 
