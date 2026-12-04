@@ -202,6 +202,9 @@ def test_per_input_scores_catch_a_model_with_correct_overall_rates(use_target):
         _two_people(), generators, target=target, folds=4, repeats=1, per_input=True,
         stratify=_two_people()["person"],
     )
+    for fold in report.folds.values():
+        calibration = fold.reports["right"][0].details["per_input_calibration"].iloc[0]
+        assert calibration["n_scored_inputs"] == calibration["n_observed_inputs"] > 0
     mean = report.summary.set_index(["generator", "metric"])["mean"]
     # The pooled distributions look alike.
     assert abs(mean["swapped", "marginal.num_ks"] - mean["right", "marginal.num_ks"]) < 0.05
@@ -356,4 +359,152 @@ def test_columns_a_score_cannot_cover_are_skipped_for_every_generator():
     # A column the target never observes cannot be scored for anyone.
     blank = target.assign(v=np.nan)
     scores = ss.per_input.evaluate(blank, target, TWO_COLUMNS, reference=reference).scores
-    assert scores == pytest.approx(only_u)
+    assert scores == pytest.approx(only_u, nan_ok=True)
+
+
+@pytest.mark.parametrize("population", [[0., 1., 2.], [0., 0., 2.], [2., 2., 2.]])
+def test_predictive_ranks_are_uniform_under_exchangeability(population):
+    # Each member of a fixed exchangeable triplet serves once as the outcome.
+    target = pd.DataFrame({"y": population})
+    draws = pd.DataFrame({
+        "y": [value for i in range(3) for j, value in enumerate(population) if j != i],
+    }, index=np.repeat(np.arange(3), 2))
+    report = ss.per_input.evaluate(target, draws, SCHEMA, reference=target)
+    profile = report.details["per_input_calibration"].iloc[0]
+    assert profile["n_scored_inputs"] == 3
+    assert profile["lower_rate"] == pytest.approx(0.2)
+    assert profile["upper_rate"] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("values, excess, imbalance", [
+    ([0.] * 9, 0.6, 0.0),
+    ([-2.] * 4 + [2.] * 5, -0.4, 0.0),
+    ([-2.] * 9, 0.6, 1.0),
+])
+def test_predictive_rank_tails_localize_spread_and_location_errors(values, excess, imbalance):
+    target = pd.DataFrame({"y": [-1., 1.]})
+    draws = pd.DataFrame({"y": values * 2}, index=np.repeat(np.arange(2), 9))
+    report = ss.per_input.evaluate(target, draws, SCHEMA, reference=target)
+    profile = report.details["per_input_calibration"].iloc[0]
+    assert profile["tail_excess"] == pytest.approx(excess)
+    assert profile["tail_imbalance"] == pytest.approx(imbalance)
+
+
+@pytest.mark.parametrize("members", [[0, 1], [-2, -1, 0, 0, 2, 3], [0] * 9])
+@pytest.mark.parametrize("observation", [-3, 0, 4])
+def test_predictive_rank_tails_match_uniform_tie_rank_enumeration(members, observation):
+    from scipy.stats import rankdata
+
+    # xskillscore draws uniformly between these inclusive, one-based ranks.
+    combined = [observation, *members]
+    first = rankdata(combined, method="min")[0]
+    last = rankdata(combined, method="max")[0]
+    # Split each discrete rank into five equal subintervals to integrate
+    # the uniform jitter exactly at the 20% and 80% cutoffs.
+    n_cells = 5 * len(combined)
+    tied_cells = np.arange(5 * (first - 1), 5 * last)
+    target = pd.DataFrame({"y": [observation]})
+    draws = pd.DataFrame({"y": members}, index=np.zeros(len(members), dtype=int))
+    report = ss.per_input.evaluate(target, draws, SCHEMA, reference=draws)
+    profile = report.details["per_input_calibration"].iloc[0]
+    assert profile["lower_rate"] == pytest.approx((tied_cells < n_cells // 5).mean())
+    assert profile["upper_rate"] == pytest.approx((tied_cells >= 4 * n_cells // 5).mean())
+
+
+def test_joint_scores_detect_wrong_dependence_with_correct_marginals():
+    schema = ss.TableSchema(numerical=["x", "y"])
+    positives = pd.DataFrame({"x": [-1., 1.] * 4, "y": [-1., 1.] * 4}, index=[0] * 8)
+    negatives = positives.assign(y=-positives["y"])
+    target = positives.iloc[:2]
+    right = ss.per_input.evaluate(target, positives, schema, reference=target)
+    wrong = ss.per_input.evaluate(target, negatives, schema, reference=target)
+    assert right.scores["per_input.crps"] == pytest.approx(wrong.scores["per_input.crps"])
+    pd.testing.assert_frame_equal(
+        right.details["per_input_calibration"], wrong.details["per_input_calibration"],
+    )
+    assert right.scores["per_input.energy"] < wrong.scores["per_input.energy"]
+    assert right.scores["per_input.variogram"] == pytest.approx(0)
+    assert wrong.scores["per_input.variogram"] == pytest.approx(2)
+
+
+def test_joint_scores_use_distinct_pairs_and_bias_correct_the_variogram():
+    schema = ss.TableSchema(numerical=["x", "y"])
+    target = pd.DataFrame({"x": [0.], "y": [1.]})
+    draws = pd.DataFrame({"x": [0., 0.], "y": [0., 4.]}, index=[0, 0])
+    reference = pd.DataFrame({"x": [-1., 1.], "y": [-1., 1.]})
+    report = ss.per_input.evaluate(target, draws, schema, reference=reference)
+    # Distances to the observation are 1 and 3. The distinct draw distance is 4.
+    assert report.scores["per_input.energy"] == pytest.approx(0)
+    # The two square-root gaps are 0 and 2. Their mean is the observed gap,
+    # and their unbiased variance is 2, so the correction is 1.
+    assert report.scores["per_input.variogram"] == pytest.approx(-1)
+
+
+def test_joint_scores_report_missing_draws_without_changing_the_input_set():
+    schema = ss.TableSchema(numerical=["x", "y"])
+    target = pd.DataFrame({"x": [-1., 1.], "y": [-1., 1.]})
+    draws = pd.DataFrame({
+        "x": [-1., 1., -1., 1.],
+        "y": [-1., 1., np.nan, 1.],
+    }, index=[0, 0, 1, 1])
+    report = ss.per_input.evaluate(target, draws, schema, reference=target)
+    details = report.details["per_input_joint"]
+    assert details["n_draws"].tolist() == [2, 1]
+    assert details["n_outcomes"].tolist() == [1, 1]
+    assert np.isfinite(details.loc[0, "energy"])
+    assert np.isnan(report.scores["per_input.energy"])
+    assert np.isnan(report.scores["per_input.variogram"])
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_joint_scores_work_in_saved_fold_evaluation_and_pdf(tmp_path):
+    pytest.importorskip("matplotlib")
+    schema = ss.TableSchema(numerical=["x", "y"])
+    data = pd.DataFrame({"x": [-1., 1.] * 16, "y": [-1., 1.] * 16})
+    splits = ss.make_splits(len(data), folds=2, repeats=1)
+    holdout = splits.loc[splits["part"] == "holdout"]
+    template = holdout.loc[holdout.index.repeat(4), ["repeat", "fold", "row"]].assign(
+        seed=0, x=np.tile([-1., 1.] * 2, len(holdout)),
+    )
+    samples = {"same": template.assign(y=template["x"]), "flipped": template.assign(y=-template["x"])}
+    report = ss.evaluate_samples(data, samples, schema, splits=splits, per_input=True)
+    values = report.summary.query("metric == 'per_input.variogram'").set_index("generator")["mean"]
+    assert values["same"] == pytest.approx(0)
+    assert values["flipped"] > 1.9
+    path = ss.reporting.write_cross_validation_report(report, tmp_path / "joint.pdf")
+    assert path.read_bytes().startswith(b"%PDF")
+
+
+def test_per_input_compare_pairs_rows_and_reports_missing_support():
+    target = pd.DataFrame({"y": [0.0, 1.0, 2.0]}, index=["a", "b", "c"])
+    reference = pd.DataFrame({"y": [-1.0, 1.0]})
+    candidate = pd.DataFrame({"y": [2, 2, 0, 0, 1, np.nan]}, index=list("ccaabb"))
+    baseline = pd.DataFrame({"y": [1, 1, 3, 3, 2, 2]}, index=list("aaccbb"))
+
+    result = ss.per_input.compare(
+        target, candidate, baseline, SCHEMA, reference=reference, slices={"first": ["a", "b"]},
+    )
+    crps = result.query("metric == 'crps'").set_index("slice")
+    assert crps.loc["all", ["n_candidate", "n_baseline", "n_paired"]].tolist() == [2, 3, 2]
+    assert crps.loc["all", ["candidate", "baseline", "delta"]].tolist() == [0, 1, -1]
+    assert crps.loc["all", ["ci_lower", "ci_upper"]].tolist() == [-1, -1]
+    assert crps.loc["first", "n_paired"] == 1
+    assert np.isnan(crps.loc["first", "ci_lower"])
+
+
+def test_per_input_supports_composite_input_labels():
+    index = pd.MultiIndex.from_tuples([("group", 1), ("group", 2)])
+    target = pd.DataFrame({"y": [0.0, 2.0], "x": [1.0, 3.0]}, index=index)
+    schema = ss.TableSchema(numerical=["y", "x"])
+    candidate = pd.concat([target.iloc[::-1], target])
+    baseline = candidate + 1
+
+    report = ss.per_input.evaluate(target, baseline, schema, reference=target)
+    assert report.scores["per_input.crps"] == pytest.approx(1)
+    assert report.details["per_input_joint"].index.tolist() == list(index)
+    result = ss.per_input.compare(
+        target, candidate, baseline, schema, reference=target, slices={"one": [("group", 2)]},
+    )
+    scores = result.query("metric == 'crps' and column == 'y'").set_index("slice")
+    assert scores["n_paired"].to_dict() == {"all": 2, "one": 1}
+    assert scores["delta"].to_dict() == {"all": -1.0, "one": -1.0}

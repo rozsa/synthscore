@@ -5,7 +5,7 @@ from scipy.stats import ks_2samp, wasserstein_distance
 
 import synthscore as ss
 from synthscore.reporting._comparison import _sections
-from synthscore.reporting._cross_validation import _gap_metrics
+from synthscore.reporting._cv_metrics import _gap_metrics
 
 
 def test_constant_and_atom_smear_partition():

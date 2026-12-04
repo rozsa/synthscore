@@ -7,7 +7,8 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from ._shared import COLORS, INK, MUTED, PAPER, RULE, require_matplotlib
+from ._style import current_style
+from ._theme import FIGURE_DPI, require_matplotlib, style_panel
 
 _METRIC_TITLES = {
     "pearson": "Pearson",
@@ -22,7 +23,6 @@ _METRIC_TITLES = {
     "mean_mae": "Mean-profile MAE",
     "max_abs_share_gap": "Max |share gap|",
 }
-_FIGURE_DPI = 120
 
 
 def _metric_title(name: str) -> str:
@@ -30,11 +30,19 @@ def _metric_title(name: str) -> str:
         return _METRIC_TITLES[name]
     if name.startswith("KS ("):
         return name
-    return name.replace("_", " ").strip().capitalize()
+    return _label_name(name)
+
+
+def _value_label(column: str) -> str:
+    """Value-axis label of a metric panel: the statistic's name, since its unit is not known here."""
+    title = _metric_title(column)
+    return "KS statistic" if title.startswith("KS") else title
 
 
 def _label_name(name: str) -> str:
-    return name.replace("_", " ").strip().capitalize()
+    """Underscores to spaces and a capital first letter; the rest is kept, so "KS x" and "BMI" survive."""
+    text = str(name).replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
 
 
 def _scatter_limits(
@@ -74,21 +82,48 @@ def _ellipse_patch(mean: np.ndarray, cov: np.ndarray):
         angle=angle,
         fill=False,
         linestyle="--",
-        edgecolor=MUTED,
+        edgecolor=current_style().muted,
         linewidth=1.1,
         zorder=2,
     )
 
 
-def _panel_style(ax, *, square: bool = True) -> None:
-    ax.set_facecolor(PAPER)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.spines["left"].set_color(RULE)
-    ax.spines["bottom"].set_color(RULE)
-    ax.tick_params(labelsize=8, colors=INK, length=3)
-    ax.grid(False)
-    if square:
-        ax.set_box_aspect(1)
+def _axes(ax, *, square: bool) -> None:
+    """Axes of the structural plots: visible axis lines, so the value axis reads as an axis."""
+    style_panel(ax, square=square, dark_axes=True)
+    size = current_style().label
+    ax.xaxis.label.set_size(size)
+    ax.yaxis.label.set_size(size)
+
+
+def _default_colors(names) -> dict:
+    """One palette colour per series, in order, from the current style."""
+    palette = current_style().palette
+    return {name: palette[index % len(palette)] for index, name in enumerate(names)}
+
+
+def _default_size(
+    figsize: tuple[float, float] | None, panels: int, *, square: bool, screen: tuple[float, float],
+) -> tuple[float, float]:
+    """Figure size: as given; else the paper width with panels as tall as they are wide; else ``screen``."""
+    if figsize:
+        return figsize
+    style = current_style()
+    if style.width is None:
+        return screen
+    panel = style.width / panels
+    return style.width, (panel + 0.35 if square else 0.75 * panel + 0.85)
+
+
+def _panel_grid(count: int, width: float, height: float, *, sharex: bool = False, sharey: bool = False):
+    """A 1 x ``count`` row of panels on the paper background."""
+    import matplotlib.pyplot as plt
+
+    fig, axs = plt.subplots(
+        1, count, figsize=(width, height), sharex=sharex, sharey=sharey, constrained_layout=True,
+        squeeze=False, dpi=FIGURE_DPI, facecolor=current_style().figure,
+    )
+    return fig, list(axs[0])
 
 
 def _series_color(
@@ -98,8 +133,8 @@ def _series_color(
     reference_name: str | None,
 ) -> str:
     if reference_name is not None and name == reference_name:
-        return INK
-    return colors.get(name, MUTED)
+        return current_style().ink
+    return colors.get(name, current_style().muted)
 
 
 def draw_cluster_scatter_panel(
@@ -133,10 +168,10 @@ def draw_cluster_scatter_panel(
         ax.add_patch(_ellipse_patch(mean, cov))
     ax.set_xlim(*xlim)
     ax.set_ylim(*ylim)
-    ax.set_title(_label_name(title), loc="left", fontsize=11, fontweight="bold", pad=6)
+    ax.set_title(_label_name(title), loc="left", fontsize=current_style().title, fontweight="bold", pad=6)
     ax.set_xlabel(xlabel or "")
     ax.set_ylabel(ylabel or "")
-    _panel_style(ax, square=True)
+    _axes(ax, square=True)
 
 
 def plot_cluster_scatters(
@@ -151,27 +186,15 @@ def plot_cluster_scatters(
 ):
     """Aligned 1 x K cluster scatters (same limits, square panels)."""
     require_matplotlib()
-    import matplotlib.pyplot as plt
 
     names = list(tables)
     if not names:
         raise ValueError("tables is empty")
-    colors = colors or {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}
+    colors = colors or _default_colors(names)
     reference_name = reference_name or names[0]
     xlim, ylim = _scatter_limits(tables, left, right)
-    width = figsize[0] if figsize else max(3.4 * len(names), 6.0)
-    height = figsize[1] if figsize else 3.6
-    fig, axs = plt.subplots(
-        1,
-        len(names),
-        figsize=(width, height),
-        sharex=True,
-        sharey=True,
-        constrained_layout=True,
-        squeeze=False,
-        dpi=_FIGURE_DPI,
-    )
-    axes = list(axs[0])
+    width, height = _default_size(figsize, len(names), square=True, screen=(max(3.4 * len(names), 6.0), 4.2))
+    fig, axes = _panel_grid(len(names), width, height, sharex=True, sharey=True)
     for index, (ax, name) in enumerate(zip(axes, names, strict=True)):
         draw_cluster_scatter_panel(
             ax,
@@ -226,17 +249,17 @@ def draw_tail_scatter_panel(
             2 * threshold,
             fill=False,
             linestyle="--",
-            edgecolor=MUTED,
+            edgecolor=current_style().muted,
             linewidth=1.1,
             zorder=2,
         )
     )
     ax.set_xlim(*lim)
     ax.set_ylim(*lim)
-    ax.set_title(_label_name(title), loc="left", fontsize=11, fontweight="bold", pad=6)
+    ax.set_title(_label_name(title), loc="left", fontsize=current_style().title, fontweight="bold", pad=6)
     ax.set_xlabel(xlabel or "")
     ax.set_ylabel(ylabel or "")
-    _panel_style(ax, square=True)
+    _axes(ax, square=True)
 
 
 def plot_tail_scatters(
@@ -252,24 +275,12 @@ def plot_tail_scatters(
 ):
     """Aligned 1 x K scatters with a shared central-region box."""
     require_matplotlib()
-    import matplotlib.pyplot as plt
 
     names = list(tables)
-    colors = colors or {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}
+    colors = colors or _default_colors(names)
     reference_name = reference_name or names[0]
-    width = figsize[0] if figsize else max(3.4 * len(names), 6.0)
-    height = figsize[1] if figsize else 3.6
-    fig, axs = plt.subplots(
-        1,
-        len(names),
-        figsize=(width, height),
-        sharex=True,
-        sharey=True,
-        constrained_layout=True,
-        squeeze=False,
-        dpi=_FIGURE_DPI,
-    )
-    axes = list(axs[0])
+    width, height = _default_size(figsize, len(names), square=True, screen=(max(3.4 * len(names), 6.0), 4.2))
+    fig, axes = _panel_grid(len(names), width, height, sharex=True, sharey=True)
     for index, (ax, name) in enumerate(zip(axes, names, strict=True)):
         draw_tail_scatter_panel(
             ax,
@@ -300,24 +311,13 @@ def plot_conditional_boxplots(
 ):
     """Aligned 1 x K stratum boxplots for a numeric outcome."""
     require_matplotlib()
-    import matplotlib.pyplot as plt
 
     names = list(tables)
-    colors = colors or {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}
+    colors = colors or _default_colors(names)
     reference_name = reference_name or names[0]
-    labels = ["".join(map(str, key)) for key in stratum_order]
-    width = figsize[0] if figsize else max(3.4 * len(names), 6.0)
-    height = figsize[1] if figsize else 3.6
-    fig, axs = plt.subplots(
-        1,
-        len(names),
-        figsize=(width, height),
-        sharey=True,
-        constrained_layout=True,
-        squeeze=False,
-        dpi=_FIGURE_DPI,
-    )
-    axes = list(axs[0])
+    labels = [", ".join(map(str, key if isinstance(key, tuple) else (key,))) for key in stratum_order]
+    width, height = _default_size(figsize, len(names), square=False, screen=(max(3.4 * len(names), 6.0), 3.6))
+    fig, axes = _panel_grid(len(names), width, height, sharey=True)
     for index, (ax, name) in enumerate(zip(axes, names, strict=True)):
         frame = tables[name]
         grouped = []
@@ -337,11 +337,11 @@ def plot_conditional_boxplots(
             whiskerprops={"color": color},
             capprops={"color": color},
         )
-        ax.set_title(_label_name(name), loc="left", fontsize=11, fontweight="bold", pad=6)
-        ax.set_xticks(range(1, len(labels) + 1), labels, rotation=45, fontsize=8)
-        ax.set_xlabel(" ".join(conditioners))
+        ax.set_title(_label_name(name), loc="left", fontsize=current_style().title, fontweight="bold", pad=6)
+        ax.set_xticks(range(1, len(labels) + 1), labels, rotation=45, fontsize=current_style().tick)
+        ax.set_xlabel(f"Stratum: {', '.join(conditioners)}")
         ax.set_ylabel(outcome if index == 0 else "")
-        _panel_style(ax, square=False)
+        _axes(ax, square=False)
         if index > 0:
             ax.tick_params(labelleft=False)
     return fig
@@ -353,37 +353,43 @@ def plot_metric_bars(
     *,
     colors: Mapping[str, str] | None = None,
     reference: str | None = None,
+    ylabel: str | None = None,
+    value_format: str | None = "%.3g",
     figsize: tuple[float, float] | None = None,
 ):
-    """Aligned 1 x K bar panels for comparable metrics (shared category order)."""
+    """Aligned 1 x K bar panels for comparable metrics (shared category order).
+
+    Every panel has its own scale, so every panel labels its value axis. ``ylabel`` sets that label for all
+    panels; left as ``None`` it is "KS statistic" for a KS column and the metric's own title otherwise, and
+    an empty string turns the label off. Each bar states its value in ``value_format`` (``None`` for no
+    value labels).
+    """
     require_matplotlib()
-    import matplotlib.pyplot as plt
 
     if frame.empty:
         raise ValueError("frame is empty")
-    colors = colors or {}
-    width = figsize[0] if figsize else max(3.0 * len(columns), 6.0)
-    height = figsize[1] if figsize else 3.2
-    fig, axs = plt.subplots(
-        1,
-        len(columns),
-        figsize=(width, height),
-        constrained_layout=True,
-        squeeze=False,
-        dpi=_FIGURE_DPI,
-    )
-    axes = list(axs[0])
     order = list(frame.index)
-    bar_colors = [colors.get(name, MUTED) for name in order]
+    colors = colors or _default_colors(order)
+    screen = (max(3.0 * len(columns), 6.0), 3.2)
+    width, height = _default_size(figsize, len(columns), square=False, screen=screen)
+    fig, axes = _panel_grid(len(columns), width, height)
+    bar_colors = [_series_color(name, colors, reference_name=reference) for name in order]
     tick_labels = [_label_name(name) for name in order]
     for ax, column in zip(axes, columns, strict=True):
         values = frame[column].to_numpy(dtype=float)
-        ax.bar(range(len(order)), values, color=bar_colors)
-        ax.set_xticks(range(len(order)), tick_labels, rotation=0, fontsize=8)
-        ax.set_title(_metric_title(column), loc="left", fontsize=11, fontweight="bold", pad=6)
+        bars = ax.bar(range(len(order)), values, color=bar_colors)
+        # A value on every bar, so a zero (the reference against itself) is stated, not an invisible bar.
+        if value_format:
+            style = current_style()
+            ax.bar_label(bars, fmt=value_format, fontsize=style.small, color=style.muted, padding=2)
+        ax.margins(y=0.12)
+        ax.set_ylabel(_value_label(column) if ylabel is None else ylabel)
+        ax.set_xticks(range(len(order)), tick_labels, rotation=0, fontsize=current_style().tick)
+        title_size = current_style().title
+        ax.set_title(_metric_title(column), loc="left", fontsize=title_size, fontweight="bold", pad=6)
         if reference is not None and reference in frame.index:
-            ax.axhline(float(frame.loc[reference, column]), color=MUTED, ls=":", lw=1)
-        _panel_style(ax, square=False)
+            ax.axhline(float(frame.loc[reference, column]), color=current_style().muted, ls=":", lw=1)
+        _axes(ax, square=False)
     return fig
 
 
@@ -431,6 +437,7 @@ def plot_ks_bars(
         list(titled.columns),
         colors=colors,
         reference=reference,
+        ylabel="KS statistic",
         figsize=figsize,
     )
 
@@ -445,7 +452,6 @@ def plot_marginal_densities(
 ):
     """Overlaid Gaussian KDEs for each numeric column (public helper)."""
     require_matplotlib()
-    import matplotlib.pyplot as plt
     from scipy.stats import gaussian_kde
 
     names = list(tables)
@@ -453,19 +459,11 @@ def plot_marginal_densities(
         raise ValueError("tables is empty")
     if not columns:
         raise ValueError("columns is empty")
-    colors = colors or {name: COLORS[index % len(COLORS)] for index, name in enumerate(names)}
+    colors = colors or _default_colors(names)
     reference_name = reference_name or names[0]
-    width = figsize[0] if figsize else max(3.4 * len(columns), 6.0)
-    height = figsize[1] if figsize else 3.4
-    fig, axs = plt.subplots(
-        1,
-        len(columns),
-        figsize=(width, height),
-        constrained_layout=True,
-        squeeze=False,
-        dpi=_FIGURE_DPI,
-    )
-    axes = list(axs[0])
+    screen = (max(3.4 * len(columns), 6.0), 3.4)
+    width, height = _default_size(figsize, len(columns), square=False, screen=screen)
+    fig, axes = _panel_grid(len(columns), width, height)
     for ax, column in zip(axes, columns, strict=True):
         series = {
             name: table[column].dropna().to_numpy(dtype=float)
@@ -473,8 +471,8 @@ def plot_marginal_densities(
         }
         filled = [values for values in series.values() if values.size >= 2]
         if not filled:
-            ax.set_title(_label_name(column), loc="left", fontsize=11, fontweight="bold", pad=6)
-            _panel_style(ax, square=False)
+            ax.set_title(str(column), loc="left", fontsize=current_style().title, fontweight="bold", pad=6)
+            _axes(ax, square=False)
             continue
         low = min(float(values.min()) for values in filled)
         high = max(float(values.max()) for values in filled)
@@ -493,9 +491,9 @@ def plot_marginal_densities(
             ax.plot(grid, density, color=color, lw=width_line, label=_label_name(name))
             if name == reference_name:
                 ax.fill_between(grid, density, color=color, alpha=0.08, lw=0)
-        ax.set_title(_label_name(column), loc="left", fontsize=11, fontweight="bold", pad=6)
+        ax.set_title(str(column), loc="left", fontsize=current_style().title, fontweight="bold", pad=6)
         ax.set_ylabel("Density" if ax is axes[0] else "")
-        _panel_style(ax, square=False)
+        _axes(ax, square=False)
         if ax is axes[0]:
-            ax.legend(frameon=False, fontsize=8, loc="best")
+            ax.legend(frameon=False, fontsize=current_style().label, loc="best")
     return fig

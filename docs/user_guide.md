@@ -426,12 +426,179 @@ table = pd.DataFrame({
 | Score | Meaning |
 |---|---|
 | `per_input.crps` | CRPS of each input's samples, in training standard deviations. Works with a holdout or a true process. Lower is better, but even a correct model does not reach zero |
+| `per_input.brier` | Brier score of each input's generated categories, divided by the Brier score of the training class rates. 1 means no better than the marginal rates and 0 is perfect. It is the fair form, so it does not depend on the number of draws. Missing is its own level |
 | `per_input.atom_error` | Difference between generated and target rates of each point mass found in training, input by input. Needs several target samples per input. It includes sampling noise, so compare it with a true-process baseline |
 
-Both cover numerical columns only. CRPS skips columns that are constant in
-training. The point-mass error covers columns with a point mass in training and
+CRPS and the point-mass error cover numerical columns. The Brier score covers
+categorical columns, and `per_input_categorical` lists it per column, raw and
+scaled. CRPS skips columns that are constant in training, and the Brier score
+skips categorical columns with one training level. The point-mass error covers columns with a point mass in training and
 several target samples per input. A model's score is undefined if the model
 cannot be scored on one of the covered columns.
+
+### Summarize a benchmark across datasets
+
+Use `ss.reporting.summarize_benchmark(scores, baseline="reference")` with
+one value per dataset, generator, and metric. Reduce seeds and folds within
+each dataset first. Include missing values for unscorable datasets so the
+report can show coverage. Add a `family` column for a family breakdown.
+
+The main summary compares continuous effects on matched datasets, with equal
+weight per dataset. The dataset table contains the individual pairs, including
+unscorable pairs. Pass `screens` with columns `dataset`, `generator`, `rule`,
+and `flag` to add sensitivity counts. A rule identifies one cutoff configuration,
+and a true flag indicates failure. Missing flags mark ineligible datasets.
+These counts are descriptive and are reported separately from effect sizes.
+
+For recurrence of diagnostic types, pass one diagnosis report per dataset to
+`ss.reporting.summarize_weaknesses`:
+
+```python
+reports = {
+    name: ss.diagnose(real, synth, schema, reference=reference,
+                      rare_slices=True, higher_order=True, joint_tails=True)
+    for name, (real, synth, schema, reference) in benchmark.items()
+}
+recurrence = ss.reporting.summarize_weaknesses(reports)
+print(recurrence.summary)
+print(recurrence.dataset_findings)
+```
+
+Each dataset contributes its strongest localized finding once per diagnostic
+family, so datasets with many columns do not dominate. The summary leads with
+per-dataset severity, but selecting the maximum can favor datasets with more
+eligible findings; inspect `n_findings` and support, and run the same screens on
+each dataset. If you need threshold counts, pass a predeclared
+`min_severity` mapping with a threshold for each diagnostic family you want to
+count. Thresholds and severity scales are family-specific; do not compare
+severity across families. Positive-gap rates are descriptive, not evidence of
+recurrence or statistical significance. Reduce repeated samples or seeds within
+each dataset before calling the function.
+
+Use `ss.reporting.write_benchmark_report(report, "benchmark.pdf")` to render
+the matched summary, individual dataset effects, optional family breakdown,
+and threshold sensitivity. Install the `reporting` extra for PDF rendering.
+
+### Screen for narrow continuous clumps
+
+Pass `continuous_clumps=True` and an independent `reference` table to
+`diagnose` or `compare_runs`. The `continuous_clumps` detail table fixes value
+bounds and quantile levels on the reference, then compares holdout and
+generated mass, center, and width. Use `rank_weaknesses` to inspect the gaps
+across runs. This is a descriptive density screen.
+
+The whole-column window defaults to 10% of observed reference rows. Pass
+`continuous_clumps={"column_mass": 0.02}` to look for smaller clumps in a large
+table. Reference windows require 10 distinct values by default. The mapping
+also accepts `group_mass`, `min_count`, `min_window_count`, and
+`max_relative_width` from `ss.numeric_profiles.clumps`. A shift in quantile width
+can also reflect a change in which values occupy that quantile interval.
+
+### Compare two models on the same inputs
+
+Use `ss.per_input.compare` when both models produce multiple draws for each
+held-out input. Index each outcome and draw by its input label. Optional slices
+use the same labels.
+
+```python
+deltas = ss.per_input.compare(
+    holdout, candidate_draws, baseline_draws, schema,
+    reference=training, slices={"rare_group": rare_group_input_labels},
+)
+```
+
+The table compares CRPS and predictive rank calibration by numerical column,
+the scaled Brier score by categorical column, plus joint energy and variogram
+scores. Both model means use the same scorable inputs and
+the table reports coverage before and after matching. Negative score deltas
+favor the candidate. Rank calibration deltas are signed shifts, and zero is the
+target for either model's tail excess and imbalance.
+
+Intervals are approximate and pointwise. They assume independent inputs,
+condition on the supplied draws and reference, and do not adjust across the
+metrics or slices inspected.
+
+The table also gives each model's own mean score with its own interval
+(`candidate_ci_lower`, `candidate_ci_upper`, `baseline_ci_lower`,
+`baseline_ci_upper`). Both models are scored on the same inputs and inputs differ
+in difficulty for both, so the two scores usually move together. The paired
+interval of the difference is then narrower than either own interval, and
+overlapping own intervals do not make the models indistinguishable. Use the
+paired `ci_lower` and `ci_upper` to compare the models.
+
+Plot the table with `ss.reporting.plot_paired_deltas`. For each score it draws two
+panels side by side, one row per column, each with its own key above the figure.
+The left panel shows each model's own score with its interval (candidate in blue,
+baseline in amber). The right panel shows the paired difference: each mean
+difference is a point and its interval is a bar. A row is green when the whole
+interval lies below zero (the candidate scores lower, which is better) and red
+when it lies above zero. It is grey when the interval includes zero or is
+unavailable. The two sets of colours differ on purpose, so a model colour is never
+read as a verdict. An interval of zero width is labelled "zero spread". The figure
+is a reading of the supplied intervals, so it carries the same limits as the table.
+
+```python
+fig = ss.reporting.plot_paired_deltas(deltas, candidate="DiT", baseline="TabPFN")
+fig.savefig("paired_deltas.png")
+```
+
+By default it draws the scores where lower is better (CRPS, Brier, energy,
+variogram). A score with no scorable row is named in the footer, not drawn. Pass
+`slice=` to pick a slice and `metrics=` to choose scores, including the signed
+tail scores, which are drawn in grey.
+
+### More plots
+
+All of these draw from tables the library already produces, so the figure shows the same numbers as the
+scores, and all follow `paper_style` (see below).
+
+```python
+R = ss.reporting
+R.plot_association_heatmaps(report)                       # joint details["pairs"]: real, synthetic, difference
+R.plot_ecdf_comparison(real, {"DiT": a, "TabPFN": b}, schema)   # empirical CDFs, KS gap marked
+R.plot_category_shares(real, {"DiT": a, "TabPFN": b}, schema)   # level shares and TVD per categorical column
+R.plot_rare_levels(rare_report)                           # rare_slices details["rare_levels"], log shares
+R.plot_joint_tails(tail_report, mode="reference")         # joint_tails details["joint_tail_pairs"]
+R.plot_paired_summary(per_table, candidate="DiT", baseline="TabPFN")  # many tables: dataset, metric, delta
+```
+
+For a whole benchmark, pass the report of `summarize_benchmark` straight in (this is the figure for a paper):
+
+```python
+report = ss.reporting.summarize_benchmark(scores, baseline="TabPFN")
+with ss.reporting.paper_style("double"):
+    fig = ss.reporting.plot_paired_summary(report, generator="DiT")
+ss.reporting.save_figure(fig, "benchmark.pdf")
+print(fig.synthscore_note)            # for the caption: counts of tables won per score
+```
+
+To summarise the per-input comparison over many tables instead, reduce each table first with
+`ss.reporting.per_table_deltas({name: compare_table, ...})`, which averages the columns with equal weight.
+
+`plot_paired_summary` takes one row per table and score (`dataset`, `metric`, `delta`, and optionally
+`ci_lower`, `ci_upper`). Its bottom row is the mean over tables, each weighted equally, with a t-interval
+across tables: it speaks about tables like yours, not about any one of them. Association cells of different
+pair kinds (Spearman, Cramér's V, correlation ratio) are on different scales, so compare cells of one kind.
+
+### Figures for a paper
+
+Every figure helper (`plot_paired_deltas`, `plot_score_overview`, `plot_rank_histograms` and the structural
+plots) draws the screen look by default. For a paper, wrap the calls in `paper_style` and save with
+`save_figure`:
+
+```python
+import synthscore as ss
+
+with ss.reporting.paper_style("column"):  # "column" 3.4 in, "text" 5.5 in, "double" 7.0 in, or inches
+    fig = ss.reporting.plot_paired_deltas(table, candidate="DiT", baseline="TabPFN")
+ss.reporting.save_figure(fig, "paired.pdf")  # TrueType fonts, vector
+print(fig.synthscore_note)  # the explanation, for the caption
+```
+
+The figure is drawn at the page width, so type sizes are the sizes on the page (nothing under 6 pt), on a
+white background with a colour-blind-safe palette. Position relative to the zero line carries the verdict
+as well as colour, so greyscale prints read correctly. Pass inches if your template's width differs.
+The paired plot keeps only the difference panel below 5 inches; the score overview needs at least 5.
 
 ### Example benchmarks
 
@@ -832,6 +999,28 @@ A standalone, opt-in research prototype is available as `synthscore.predictive`
 Permutation p-values require `exchangeable=True` and are refused when duplicate /
 near-duplicate train–test contamination is detected (override only with
 `allow_dependent_rows=True`). AUC is a discovery pointer, not a quality grade.
+
+For one reconstruction per input, use `ss.predictive.c2st(..., paired=True)`
+with the same unique input IDs as both DataFrame indexes. The classifier split
+keeps each original and its reconstruction together. Evaluate separate draws
+as separate runs. To refit after dropping a feature, repeat the call with a
+reduced schema and the same seed, row order and sample sizes. Paired mode
+reports descriptive AUC and importance.
+
+For descriptive cross-validation on saved tables, create the classifier folds
+once and reuse them across checkpoints:
+
+```python
+splits = ss.make_splits(min(len(real), len(synthetic)), folds=3, repeats=2)
+report = ss.predictive.c2st(real, synthetic, schema, learners=("forest",), splits=splits)
+```
+
+Keep row order and sample sizes consistent across comparisons. For one
+reconstruction per input, also pass `paired=True` to align rows by input index.
+`report.per_fold` contains the individual classifier scores. `report.scores`
+averages fold AUCs within each repeat and then averages the repeats. This differs
+from computing one AUC over pooled out-of-fold predictions. Permutation p-values
+are available only with the single holdout protocol.
 
 To append an experimental C2ST page to a comparison PDF (still off by default):
 

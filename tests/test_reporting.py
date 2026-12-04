@@ -7,13 +7,13 @@ import pytest
 import synthscore as ss
 from synthscore._results import SCORES
 from synthscore.reporting._comparison import _sections
-from synthscore.reporting._cross_validation import (
+from synthscore.reporting._cv_figures import _plot_folds
+from synthscore.reporting._cv_metrics import (
     _charts,
     _gap_metrics,
     _Metric,
     _model_gap,
     _ordered,
-    _plot_folds,
     _score_metrics,
 )
 from synthscore.reporting._distributions import category_shares, cumulative_curve, pooled_tables
@@ -742,7 +742,7 @@ def test_discrepancy_plot_helpers_draw_finite_artists():
 
 
 def test_spike_fold_panels_skip_mass_smear_retention():
-    from synthscore.reporting._cross_validation import _spike_fold_metric
+    from synthscore.reporting._cv_metrics import _spike_fold_metric
 
     keep = _Metric(
         Chart("t", "", pd.DataFrame()), pd.DataFrame(), "t", key="spikes.leakage_gap", family="spikes"

@@ -145,7 +145,7 @@ def evaluate(
 
     Returns a :class:`MetricReport` whose ``scores`` are described in
     :data:`SCORES` and whose ``details`` hold the per-column tables
-    ``"numerical"`` and ``"categorical"``. With ``coverage=True``, the
+    ``"numerical"``, ``"categorical"``, and ``"missingness"``. With ``coverage=True``, the
     ``"marginal_coverage"`` table records real-applicable metrics, synthetic
     availability and observed values separately from legacy penalties.
     """
@@ -162,11 +162,20 @@ def evaluate(
     def col_mean(frame: pd.DataFrame, key: str) -> float:
         return nanmean(frame[key]) if key in frame else float("nan")
 
-    miss = []
-    for c in schema.numerical:
-        miss.append(abs(np.isnan(real[c]).mean() - np.isnan(synth[c]).mean()))
-    for c in schema.categorical:
-        miss.append(abs((real[c] == MISSING).mean() - (synth[c] == MISSING).mean()))
+    missing_real = pd.concat(
+        [real[list(schema.numerical)].isna(), real[list(schema.categorical)].eq(MISSING)], axis=1,
+    )
+    missing_synth = pd.concat(
+        [synth[list(schema.numerical)].isna(), synth[list(schema.categorical)].eq(MISSING)], axis=1,
+    )
+    missingness = pd.DataFrame({
+        "column": schema.columns,
+        "real_rate": missing_real.mean().to_numpy(),
+        "synth_rate": missing_synth.mean().to_numpy(),
+        "n_real": len(real),
+        "n_synth": len(synth),
+    })
+    miss = (missingness["synth_rate"] - missingness["real_rate"]).abs()
 
     scores = {
         "marginal.num_wasserstein": col_mean(num, "wasserstein"),
@@ -181,7 +190,7 @@ def evaluate(
         "marginal.cat_novel_mass": col_mean(cat, "novel_mass"),
         "marginal.missing_rate_gap": nanmean(miss),
     }
-    details = {"numerical": num, "categorical": cat}
+    details = {"numerical": num, "categorical": cat, "missingness": missingness}
     if coverage:
         details["marginal_coverage"] = _coverage(real, synth, schema, num, cat, miss)
     return MetricReport(scores=scores, details=details)

@@ -320,7 +320,8 @@ def write_comparison_report(
     Set ``predictive_c2st=True`` (or a config mapping) to append an experimental
     C2ST page. Uses ``report.schema`` when ``schema`` is omitted. Defaults stay
     off. AUC is shown; p-values only when the mapping requests permutations and
-    the dependence guard allows.
+    the dependence guard allows. Include ``splits`` in the config mapping to share
+    a classifier fold plan across generator samples.
     """
     if predictive_c2st and schema is None and report.schema is None:
         raise ValueError("predictive_c2st appendix requires schema=... or report.schema")

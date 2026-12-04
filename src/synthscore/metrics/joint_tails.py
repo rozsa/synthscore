@@ -33,7 +33,7 @@ from .._stats import nanmean
 from ..schema import TableSchema
 from ._base import MetricReport, ScoreSpec
 
-__all__ = ["SCORES", "evaluate"]
+__all__ = ["SCORES", "evaluate", "paired_inference"]
 
 _DETAIL_COLUMNS = [
     "a", "b", "conditioning", "target", "direction", "quantile", "side",
@@ -100,6 +100,14 @@ def _side_mask(values: np.ndarray, threshold: float, *, side: str) -> np.ndarray
     raise ValueError(f"unknown side {side!r}")
 
 
+def _tail_events(
+    x: np.ndarray, y: np.ndarray, threshold_x: float, threshold_y: float, *, side: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    target = _side_mask(y, threshold_y, side=side)
+    conditioning = _side_mask(x, threshold_x, side=side)
+    return conditioning, target, conditioning & target
+
+
 def _lambda_row(
     x: np.ndarray,
     y: np.ndarray,
@@ -115,12 +123,11 @@ def _lambda_row(
             lambda_hat=np.nan, joint_p=np.nan, marginal_y_p=np.nan,
             threshold_x=t_x, threshold_y=t_y,
         )
-    cond = _side_mask(x, t_x, side=side)
-    joint = cond & _side_mask(y, t_y, side=side)
+    cond, target, joint = _tail_events(x, y, t_x, t_y, side=side)
     n_cond = int(cond.sum())
     n_joint = int(joint.sum())
     n_total = len(x)
-    marginal_y = float(_side_mask(y, t_y, side=side).mean()) if n_total else np.nan
+    marginal_y = float(target.mean()) if n_total else np.nan
     if n_cond < min_cond:
         return dict(
             status="insufficient", n_total=n_total, n_cond=n_cond, n_joint=n_joint,
@@ -360,3 +367,134 @@ def evaluate(
     if coverage:
         details["joint_tail_coverage"] = _coverage(detail_rows)
     return MetricReport(scores=scores, details=details)
+
+
+
+def _conditional_influence(
+    values: np.ndarray, threshold_x: float, threshold_y: float, side: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute each arm's conditional rate and its row-level influence."""
+    complete = np.isfinite(values).all(axis=-1)
+    cond, _, joint = _tail_events(values[..., 0], values[..., 1], threshold_x, threshold_y, side=side)
+    cond &= complete
+    joint &= complete
+    count = cond.sum(axis=1)
+    safe_count = count.clip(min=1)
+    rate = joint.sum(axis=1) / safe_count
+    conditioning_share = safe_count / values.shape[1]
+    influence = (joint - rate[:, None] * cond) / conditioning_share[:, None]
+    return count, rate, influence
+
+
+def paired_inference(
+    real: pd.DataFrame,
+    draws: Sequence[pd.DataFrame],
+    schema: TableSchema,
+    *,
+    reference: pd.DataFrame,
+    columns: Sequence[str] | None = None,
+    quantiles: Sequence[float] = (0.9, 0.95, 0.99),
+    sides: Sequence[str] = ("upper", "lower"),
+    min_cond: int = 10,
+    n_resamples: int = 4999,
+    confidence: float = 0.95,
+    random_state: int = 0,
+) -> pd.DataFrame:
+    """Estimate simultaneous uncertainty for paired fixed-reference tail gaps (experimental).
+
+    Each frame in draws contains one reconstruction per real row, identified
+    by a shared unique index. The estimand is the mean of the draw-specific
+    conditional rates minus the real conditional rate. Results condition on
+    fitted reference thresholds and the supplied runs. Rows must be independent
+    sampling units. Include the entire prespecified family of reference-mode
+    directions, sides and quantiles searched.
+
+    The Gaussian multiplier bootstrap uses a common multiplier per matched row
+    across all estimable slices. The maximum absolute studentized statistic
+    gives approximate family-wise adjusted p-values and simultaneous intervals.
+    Sparse conditioning and near-degenerate contrasts can make this approximation
+    unreliable. Insufficient conditioning counts and zero standard errors are
+    reported without inference. If the resample count cannot resolve the
+    requested confidence, intervals cover the full range of possible gaps.
+    Rank-mode thresholds are outside this procedure.
+    """
+    if reference is None:
+        raise ValueError("paired inference requires an independent reference table")
+    if not len(real) or not draws:
+        raise ValueError("real and draws must be nonempty")
+    if isinstance(n_resamples, bool) or not isinstance(n_resamples, Integral) or n_resamples < 20:
+        raise ValueError("n_resamples must be an integer of at least 20")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1)")
+    if not real.index.is_unique or any(
+        not frame.index.is_unique
+        or len(frame) != len(real)
+        or not real.index.isin(frame.index).all()
+        for frame in draws
+    ):
+        raise ValueError("real and every draw must share the same unique row labels")
+
+    slices = evaluate(
+        real, real, schema, reference=reference, columns=columns, quantiles=quantiles,
+        sides=sides, modes=("reference",), min_cond=min_cond,
+    ).details["joint_tail_pairs"]
+    prepared = [schema.prepare(real, name="real")]
+    prepared.extend(schema.prepare(frame.reindex(real.index), name="draw") for frame in draws)
+    values = np.stack([frame[list(schema.numerical)].to_numpy(dtype=float) for frame in prepared])
+    position = {name: index for index, name in enumerate(schema.numerical)}
+
+    output = slices[["conditioning", "target", "side", "quantile"]].copy()
+    output["status"] = "undefined"
+    for column in (
+        "n_cond_real", "min_n_cond_draw", "rate_real", "rate_draw", "signed_gap",
+        "standard_error", "p_value_adjusted", "ci_lower", "ci_upper",
+    ):
+        output[column] = np.nan
+    standardized = []
+    eligible = []
+    for row in slices.itertuples():
+        tx, ty = row.threshold_x_real, row.threshold_y_real
+        if not np.isfinite([tx, ty]).all():
+            continue
+        indices = [position[row.conditioning], position[row.target]]
+        counts, rates, influence = _conditional_influence(values[..., indices], tx, ty, row.side)
+        output.loc[row.Index, ["n_cond_real", "min_n_cond_draw"]] = [counts[0], min(counts[1:])]
+        if min(counts) < min_cond:
+            output.loc[row.Index, "status"] = "insufficient"
+            continue
+        reconstructed = rates[1:].mean()
+        gap = (rates[1:] - rates[0]).mean()
+        contrast = (influence[1:] - influence[0]).mean(axis=0)
+        centered = contrast - contrast.mean()
+        norm = np.linalg.norm(centered)
+        error = norm / len(real)
+        output.loc[row.Index, ["rate_real", "rate_draw", "signed_gap", "standard_error"]] = [
+            rates[0], reconstructed, gap, error,
+        ]
+        if norm <= np.finfo(float).eps:
+            output.loc[row.Index, "status"] = "zero_variance"
+            continue
+        output.loc[row.Index, "status"] = "valid"
+        standardized.append(centered / norm)
+        eligible.append(row.Index)
+
+    if eligible:
+        influence_matrix = np.stack(standardized, axis=1)
+        rng = np.random.default_rng(random_state)
+        maxima = np.empty(n_resamples)
+        for start in range(0, n_resamples, 256):
+            stop = min(start + 256, n_resamples)
+            multipliers = rng.standard_normal((stop - start, len(real)))
+            maxima[start:stop] = np.abs(multipliers @ influence_matrix).max(axis=1)
+        maxima.sort()
+        # Invert the same finite-resample test used for the adjusted p-values.
+        attainable_p = np.arange(1, n_resamples + 2) / (n_resamples + 1)
+        n_rejectable = np.searchsorted(attainable_p, 1 - confidence, side="right")
+        critical = maxima[-n_rejectable] if n_rejectable else np.inf
+        gap = output.loc[eligible, "signed_gap"]
+        error = output.loc[eligible, "standard_error"]
+        exceedances = n_resamples - np.searchsorted(maxima, gap.abs() / error)
+        output.loc[eligible, "p_value_adjusted"] = (1 + exceedances) / (1 + n_resamples)
+        output.loc[eligible, "ci_lower"] = (gap - critical * error).clip(lower=-1)
+        output.loc[eligible, "ci_upper"] = (gap + critical * error).clip(upper=1)
+    return output

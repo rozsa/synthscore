@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from synthscore import TableSchema, predictive
+from synthscore import TableSchema, make_splits, predictive
 
 
 def test_c2st_detects_shift_and_retains_counts():
@@ -299,3 +299,79 @@ def test_summarize_dependency_profiles_hybrid():
     empty = predictive.summarize_dependency_profiles(report.profiles.iloc[:0])
     assert list(empty.labeled.columns)
     assert empty.metadata["n_ok"] == 0
+
+
+def test_dependence_guard_refuses_cross_table_copies():
+    rng = np.random.default_rng(77)
+    real = pd.DataFrame(rng.normal(size=(100, 3)), columns=list("abc"))
+    synthetic = real.sample(frac=1, random_state=1).reset_index(drop=True)
+    schema = TableSchema(numerical=list(real.columns))
+    options = dict(learners=("linear",), n_permutations=19, exchangeable=True, importance_repeats=0)
+    with pytest.raises(predictive.C2STDependenceError, match="cross_table_exact_overlap_rate"):
+        predictive.c2st(real, synthetic, schema, **options)
+
+    report = predictive.c2st(real, synthetic, schema, on_dependence="auc_only", **options)
+    audit = report.metadata["support_audit"]
+    assert audit["cross_table_exact_overlap_rate"] == 1
+    assert audit["within_source_exact_dup_rate"] == 0
+    assert report.metadata["p_values_status"] == "refused_dependence_guard"
+    assert "auc" in report.scores
+    assert "p_value" not in report.scores
+
+
+def test_dependency_profile_reserves_selection_rows_by_default():
+    rng = np.random.default_rng(31)
+
+    def draw(n):
+        x, z = rng.normal(size=(2, n))
+        return pd.DataFrame({"x": x, "z": z, "y": x + 0.1 * z})
+
+    report = predictive.utility(
+        draw(150), draw(150), draw(40), TableSchema(["x", "z", "y"], target="y"),
+        learners=("linear",), dependency_profile=True,
+    )
+    profile = report.profiles.iloc[0]
+    assert profile.status == "ok"
+    assert profile.best_single_feature == "x"
+    assert profile.n_train == 120
+    assert profile.n_select == 30
+    assert report.scores.n_train.iloc[0] == 120
+
+
+def test_paired_c2st_reuses_input_split_for_shuffled_reconstructions(monkeypatch):
+    from synthscore.metrics import _predictive_c2st
+
+    rng = np.random.default_rng(82)
+    real = pd.DataFrame({"x": rng.normal(size=100)}, index=np.arange(100) + 500)
+    reconstructed = (real + 10).sample(frac=1, random_state=1)
+    schema = TableSchema(numerical=["x"])
+    original_audit = _predictive_c2st.audit_c2st_support
+
+    def verify_alignment(real_block, synth_block, schema, **options):
+        np.testing.assert_allclose(synth_block.x, real_block.x + 10)
+        n_train = options["n_train"]
+        assert set(real_block.x.iloc[:n_train]).isdisjoint(real_block.x.iloc[n_train:])
+        return original_audit(real_block, synth_block, schema, **options)
+
+    monkeypatch.setattr(_predictive_c2st, "audit_c2st_support", verify_alignment)
+    result = predictive.c2st(real, reconstructed, schema, learners=("linear",), paired=True)
+    assert result.metadata["paired"] is True
+    assert result.scores.auc.iloc[0] == 1
+    with pytest.raises(ValueError, match="unique input labels"):
+        predictive.c2st(real, reconstructed.reset_index(drop=True), schema, paired=True)
+    with pytest.raises(ValueError, match="pooled label permutations"):
+        predictive.c2st(real, reconstructed, schema, paired=True, n_permutations=19, exchangeable=True)
+
+
+def test_c2st_splits_surface_fold_warnings_at_top_level():
+    rng = np.random.default_rng(11)
+    real = pd.DataFrame(rng.normal(size=(60, 2)), columns=list("ab"))
+    synthetic = real.copy()
+    schema = TableSchema(numerical=list(real.columns))
+    splits = make_splits(len(real), folds=2, repeats=1)
+    report = predictive.c2st(
+        real, synthetic, schema, learners=("linear",), splits=splits, importance_repeats=0,
+    )
+    assert "warnings" in report.metadata
+    assert any("cross_table_exact_overlap_rate" in warning for warning in report.metadata["warnings"])
+    assert report.metadata["fold_metadata"]

@@ -100,9 +100,7 @@ def audit_c2st_support(
         train_test_overlap_rate(near_r.iloc[:nt], near_r.iloc[nt:]),
         train_test_overlap_rate(near_s.iloc[:nt], near_s.iloc[nt:]),
     )
-    cross_exact = (
-        float(np.mean([k in set(exact_r) for k in exact_s.to_numpy()])) if len(exact_s) else 0.0
-    )
+    cross_exact = float(exact_s.isin(exact_r).mean()) if len(exact_s) else 0.0
     nn_rate = max(
         numeric_near_neighbor_rate(real, schema, eps=near_neighbor_eps, seed=seed),
         numeric_near_neighbor_rate(synthetic, schema, eps=near_neighbor_eps, seed=seed + 1),
@@ -155,6 +153,7 @@ def audit_c2st_support(
             "train_test_exact_overlap_rate",
             "train_test_near_overlap_rate",
             "numeric_near_neighbor_rate",
+            "cross_table_exact_overlap_rate",
         )
     )
     return {

@@ -170,3 +170,47 @@ def test_diagnose_opt_in_modes_and_coverage_fold():
         ss.joint_tails.evaluate(
             real, synth, schema, quantiles=(0.9, 0.9), modes=("reference",),
         )
+
+
+def test_paired_inference_reuses_reference_rates_and_matches_row_labels():
+    rng = np.random.default_rng(22)
+    reference = pd.DataFrame(rng.normal(size=(800, 3)), columns=list("abc"))
+    real = pd.DataFrame(rng.normal(size=(600, 3)), columns=reference.columns)
+    schema = ss.TableSchema(numerical=list(real.columns))
+    draw = real.assign(b=real.b + 2)
+    result = ss.joint_tails.paired_inference(
+        real, [draw.iloc[::-1]], schema, reference=reference, quantiles=(0.8,),
+        n_resamples=499,
+    )
+    expected = ss.joint_tails.evaluate(
+        real, draw, schema, reference=reference, quantiles=(0.8,), modes=("reference",),
+    ).details["joint_tail_pairs"]
+    np.testing.assert_allclose(result.signed_gap, expected.signed_gap)
+    changed = result.query("conditioning == 'a' and target == 'b' and side == 'upper'").iloc[0]
+    assert changed.ci_lower > 0
+    assert changed.p_value_adjusted < 0.05
+    unchanged = result.query("conditioning == 'a' and target == 'c'")
+    assert unchanged.status.eq("zero_variance").all()
+    assert unchanged.p_value_adjusted.isna().all()
+
+
+def test_paired_inference_requires_fixed_reference():
+    real = _gaussian_pair(100, rho=0.5, seed=125)
+    schema = ss.TableSchema(numerical=["x", "y"])
+    with pytest.raises(ValueError, match="independent reference"):
+        ss.joint_tails.paired_inference(real, [real], schema, reference=None)
+
+
+@pytest.mark.parametrize("confidence", [0.95, 0.99])
+def test_paired_inference_inverts_finite_resample_test(confidence):
+    reference = _gaussian_pair(500, rho=0.2, seed=93)
+    real = _gaussian_pair(600, rho=0.2, seed=94)
+    draw = real.assign(y=real.y + 3)
+    result = ss.joint_tails.paired_inference(
+        real, [draw], ss.TableSchema(numerical=["x", "y"]), reference=reference,
+        quantiles=(0.8,), n_resamples=20, confidence=confidence,
+    )
+    valid = result.query("status == 'valid'")
+    excluded = (valid.ci_lower > 0) | (valid.ci_upper < 0)
+    assert excluded.equals(valid.p_value_adjusted <= 1 - confidence)
+    assert excluded.any() == (confidence == 0.95)

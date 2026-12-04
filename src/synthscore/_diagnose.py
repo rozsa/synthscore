@@ -70,6 +70,7 @@ def diagnose(
     pair_permutations: int = 0,
     exchangeable: bool = False,
     profile_columns: list[str] | None = None,
+    continuous_clumps: bool | Mapping[str, int | float] = False,
     follow_up_columns: Sequence[str] | None = None,
     association_policy: str = "legacy",
     independent_strong: bool = False,
@@ -131,6 +132,10 @@ def diagnose(
     run. They assume that ``reference`` holds the generator's training rows and
     that the generator never saw ``real``.
 
+    Set ``continuous_clumps=True`` to screen for narrow continuous reference regions.
+    Pass a mapping of :func:`numeric_profiles.clumps` settings to tune the screen,
+    for example ``{"column_mass": 0.02}``.
+
     Set ``rare_slices=True`` for opt-in rare-level diagnostics (definition mass
     at most ``rare_max_mass``); missed-rate excludes both-absent levels
     (``observation`` in ``{real_only, unobserved, synth_only, both_observed}``;
@@ -156,6 +161,13 @@ def diagnose(
         )
     if isinstance(random_state, bool) or not isinstance(random_state, Integral) or random_state < 0:
         raise ValueError("random_state must be a nonnegative integer")
+    if not isinstance(continuous_clumps, (bool, np.bool_, Mapping)):
+        raise TypeError("continuous_clumps must be a boolean or a mapping of clump settings")
+    clump_options = dict(continuous_clumps) if isinstance(continuous_clumps, Mapping) else (
+        {} if continuous_clumps else None
+    )
+    if clump_options is not None and reference is None:
+        raise ValueError("continuous clump discovery requires reference rows")
     cutoff = None
     if not full:
         bootstrap = bootstrap_ks_cutoff if _cutoff_cache is None else partial(
@@ -237,6 +249,9 @@ def diagnose(
         ).details)
     if profile_columns is not None:
         details.update(numeric_profiles.evaluate(real, synth, schema, columns=profile_columns).details)
+    if clump_options is not None:
+        clumps = numeric_profiles.clumps(real, synth, schema, reference=reference, **clump_options)
+        details.update(clumps.details)
     if reference is not None:
         # Copies need real rows to compare with, even when ``real`` is another target.
         copy_report = copies.evaluate(

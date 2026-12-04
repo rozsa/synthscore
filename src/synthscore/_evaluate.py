@@ -13,6 +13,7 @@ from ._coverage import matched_coverage
 from ._results import TARGETS, paired_differences, summarize_folds
 from ._samples import SplitKey, read_samples, read_splits, read_target
 from .metrics import per_input as per_input_metrics
+from .metrics._base import MetricReport
 from .schema import TableSchema
 
 __all__ = ["CrossValidationReport", "evaluate_samples"]
@@ -71,25 +72,21 @@ class CrossValidationReport:
 def _score_split(
     train: pd.DataFrame, holdout: pd.DataFrame, real: pd.DataFrame,
     runs: Mapping[str, Mapping[int, pd.DataFrame]], schema: TableSchema, *,
-    target_kind: str, per_input: bool, diagnose_options: Mapping[str, Any],
+    target_kind: str, per_input: bool, input_indexed: frozenset[str], diagnose_options: Mapping[str, Any],
 ) -> tuple[ComparisonReport, dict[str, int]]:
     """Score one split's samples against ``real``: its holdout or a true sample."""
 
-    def per_input_scores(generator: str, run: int) -> Mapping[str, float]:
+    def per_input_report(generator: str, run: int) -> MetricReport:
         # These need the original index, which names each row's input.
         sample = runs[generator][run]
-        return per_input_metrics.evaluate(real, sample, schema, reference=train).scores
+        return per_input_metrics.evaluate(real, sample, schema, reference=train)
 
-    # The pooled metrics read rows by position, whatever the index holds.
-    positional = {
-        name: {run: sample.reset_index(drop=True) for run, sample in samples.items()}
-        for name, samples in runs.items()
-    }
     report = score_runs(
-        real.reset_index(drop=True), positional, schema, reference=train, baseline=None,
-        target=target_kind, extra_scores=per_input_scores if per_input else None,
-        _holdout=holdout.reset_index(drop=True), **diagnose_options,
+        real, runs, schema, reference=train, baseline=None,
+        target=target_kind, extra_report=per_input_report if per_input else None,
+        _holdout=holdout, **diagnose_options,
     )
+    report.input_indexed = input_indexed
     generated = len(next(iter(next(iter(runs.values())).values())))
     sizes = dict(n_train=len(train), n_holdout=len(holdout), n_target=len(real), n_generated=generated)
     return report, sizes
@@ -175,10 +172,12 @@ def evaluate_samples(
     truth = None if target is None else read_target(target, positions, schema, data.index, per_input)
     target_kind = "holdout" if target is None else "true_process"
     results = {}
+    input_indexed = frozenset(name for name, table in samples.items() if "row" in table)
     for split, (train_rows, holdout_rows) in positions.items():
         holdout = data.iloc[holdout_rows]
         results[split] = _score_split(
             data.iloc[train_rows], holdout, holdout if truth is None else truth[split], runs[split],
-            schema, target_kind=target_kind, per_input=per_input, diagnose_options=options,
+            schema, target_kind=target_kind, per_input=per_input, input_indexed=input_indexed,
+            diagnose_options=options,
         )
     return _assemble(results, target_kind, method, strata)

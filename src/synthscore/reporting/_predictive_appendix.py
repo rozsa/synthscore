@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 
 from .._compare import ComparisonReport
+from .._evaluate import CrossValidationReport
+from .._results import summarize_folds
 from ..metrics import predictive
 from ..schema import TableSchema
 from ._shared import INK, MUTED, PAPER, _masthead, require_matplotlib, write_note_pages
@@ -24,6 +26,7 @@ def _options(predictive_c2st: bool | Mapping[str, Any]) -> dict[str, Any]:
     cfg = dict(predictive_c2st) if isinstance(predictive_c2st, Mapping) else {}
     return {
         "learners": tuple(cfg.get("learners", ("linear", "tree", "forest"))),
+        "splits": cfg.get("splits"),
         "n_train": cfg.get("n_train"),
         "n_test": cfg.get("n_test"),
         "n_permutations": int(cfg.get("n_permutations", 0)),
@@ -33,6 +36,7 @@ def _options(predictive_c2st: bool | Mapping[str, Any]) -> dict[str, Any]:
         "seed": int(cfg.get("seed", 0)),
         "near_dup_decimals": int(cfg.get("near_dup_decimals", 3)),
         "min_category_count": int(cfg.get("min_category_count", 5)),
+        "paired": bool(cfg.get("paired", False)),
         "by_seed": bool(cfg.get("by_seed", True)),
     }
 
@@ -48,8 +52,8 @@ def _score_rows(name: str, seed: int | None, result: predictive.C2STReport) -> l
                 "auc": float(score.auc),
                 "auc_excess": float(score.auc_excess),
                 "accuracy": float(score.accuracy),
-                "n_train_per_source": int(score.n_train_per_source),
-                "n_test_per_source": int(score.n_test_per_source),
+                "n_train_per_source": score.get("n_train_per_source", np.nan),
+                "n_test_per_source": score.get("n_test_per_source", np.nan),
                 "p_value": (
                     float(score["p_value"])
                     if "p_value" in score and pd.notna(score["p_value"])
@@ -66,18 +70,31 @@ def _score_rows(name: str, seed: int | None, result: predictive.C2STReport) -> l
     return rows
 
 
-def collect_c2st_appendix(
-    report: ComparisonReport,
-    schema: TableSchema | None = None,
-    *,
-    predictive_c2st: bool | Mapping[str, Any] = True,
-) -> tuple[pd.DataFrame, list[str]]:
-    """Run opt-in C2ST of the holdout against each generator sample.
+def _c2st_shared_notes(opts: Mapping[str, Any], *, pooled_fallback: bool = False) -> list[str]:
+    notes = [
+        "Experimental C2ST appendix (opt-in). AUC is a discovery pointer, not a quality grade.",
+        "Do not average these values with TVD/KS. "
+        "Pair categorical support warnings with marginal.cat_* scores.",
+    ]
+    if opts["splits"] is None:
+        notes.append("Classifier protocol: one held-out split per generator sample.")
+    else:
+        notes.append(
+            "Classifier protocol: shared supplied folds. Scores average classifier folds "
+            "within repeats, then average repeats."
+        )
+    if pooled_fallback:
+        notes.append("Per-seed tables unavailable; scoring pooled generator samples.")
+    return notes
 
-    Uses per-seed tables when ``by_seed`` is true (default) and
-    ``report.seed_samples`` is populated; otherwise falls back to pooled
-    ``report.samples`` (built lazily from ``seed_samples``).
-    """
+
+def _collect_c2st_rows_and_notes(
+    report: ComparisonReport,
+    schema: TableSchema | None,
+    *,
+    predictive_c2st: bool | Mapping[str, Any],
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Return scores, shared intro notes, and per-generator run notes."""
     resolved_schema = schema or report.schema
     if resolved_schema is None:
         raise ValueError("schema is required (pass schema=... or store it on ComparisonReport)")
@@ -85,17 +102,11 @@ def collect_c2st_appendix(
         raise ValueError("comparison report must retain target_data")
 
     opts = _options(predictive_c2st)
-    notes: list[str] = [
-        "Experimental C2ST appendix (opt-in). AUC is a discovery pointer, not a quality grade.",
-        "Do not average these values with TVD/KS. "
-        "Pair categorical support warnings with marginal.cat_* scores.",
-    ]
-    rows: list[dict] = []
     use_seeds = opts["by_seed"] and bool(report.seed_samples)
-    if opts["by_seed"] and not report.seed_samples:
-        notes.append("Per-seed tables unavailable; scoring pooled generator samples.")
+    shared = _c2st_shared_notes(opts, pooled_fallback=opts["by_seed"] and not report.seed_samples)
+    run_notes: list[str] = []
+    rows: list[dict] = []
 
-    targets: list[tuple[str, int | None, pd.DataFrame]]
     if use_seeds:
         targets = [
             (name, seed, frame)
@@ -108,11 +119,18 @@ def collect_c2st_appendix(
         targets = [(name, None, sample) for name, sample in report.samples.items()]
 
     for name, seed, sample in targets:
+        paired = opts["paired"] or name in report.input_indexed
+        if paired and seed is None:
+            raise ValueError("paired C2ST requires per-seed samples with one reconstruction per input")
+        if paired and report.target != "holdout":
+            raise ValueError("paired C2ST appendix requires a real holdout target")
         result = predictive.c2st(
             report.target_data,
             sample,
             resolved_schema,
             learners=opts["learners"],
+            splits=opts["splits"],
+            paired=paired,
             n_train=opts["n_train"],
             n_test=opts["n_test"],
             n_permutations=opts["n_permutations"],
@@ -125,15 +143,85 @@ def collect_c2st_appendix(
             min_category_count=opts["min_category_count"],
         )
         rows.extend(_score_rows(name, seed, result))
+        label = name if seed is None else f"{name}[seed={seed}]"
         for warning in result.metadata.get("warnings", []):
-            label = name if seed is None else f"{name}[seed={seed}]"
-            notes.append(f"{label}: {warning}")
+            run_notes.append(f"{label}: {warning}")
         if result.metadata.get("p_values_status") == "refused_dependence_guard":
-            label = name if seed is None else f"{name}[seed={seed}]"
-            notes.append(f"{label}: permutation p-values refused by dependence guard; showing AUC only.")
-        notes.append(f"{name}: {result.metadata.get('report_contract', '')}")
+            run_notes.append(
+                f"{label}: permutation p-values refused by dependence guard; showing AUC only."
+            )
+        for (repeat, fold), metadata in result.metadata.get("fold_metadata", {}).items():
+            run_notes.extend(
+                f"{label}, classifier repeat {repeat}, fold {fold}: {warning}"
+                for warning in metadata.get("warnings", [])
+            )
 
-    return pd.DataFrame(rows), notes
+    return pd.DataFrame(rows), shared, run_notes
+
+
+def collect_c2st_appendix(
+    report: ComparisonReport,
+    schema: TableSchema | None = None,
+    *,
+    predictive_c2st: bool | Mapping[str, Any] = True,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Run opt-in C2ST of the holdout against each generator sample.
+
+    Uses per-seed tables when ``by_seed`` is true (default) and
+    ``report.seed_samples`` is populated; otherwise falls back to pooled
+    ``report.samples`` (built lazily from ``seed_samples``).
+    """
+    scores, shared, run_notes = _collect_c2st_rows_and_notes(
+        report, schema, predictive_c2st=predictive_c2st,
+    )
+    return scores, shared + run_notes
+
+
+def collect_benchmark_c2st_appendix(
+    report: CrossValidationReport, *, predictive_c2st: bool | Mapping[str, Any],
+) -> tuple[pd.DataFrame, list[str]]:
+    """Evaluate each benchmark fold and summarize its descriptive C2ST scores."""
+    opts = _options(predictive_c2st)
+    if opts["n_permutations"]:
+        raise ValueError("benchmark C2ST appendix supports descriptive scores only")
+    frames = []
+    notes = [
+        "Each benchmark fold compares its target with its own generator samples.",
+        "Summary averages seeds within each benchmark fold, then folds within "
+        "each repeat, then repeats.",
+    ]
+    protocol_notes: list[str] = []
+    for (repeat, fold), comparison in report.folds.items():
+        scores, shared, run_notes = _collect_c2st_rows_and_notes(
+            comparison, None, predictive_c2st=predictive_c2st,
+        )
+        frames.append(scores.assign(repeat=repeat, fold=fold))
+        if not protocol_notes:
+            protocol_notes = [
+                note for note in shared if note.startswith("Classifier protocol:")
+            ]
+            notes.extend(protocol_notes)
+        notes.extend(
+            f"Benchmark repeat {repeat}, fold {fold}: {detail}" for detail in run_notes
+        )
+
+    keys = ["generator", "learner"]
+    metrics = ["auc", "auc_excess", "accuracy"]
+    per_fold = (
+        pd.concat(frames, ignore_index=True)
+        .groupby([*keys, "repeat", "fold"], sort=False, as_index=False)[metrics].mean()
+    )
+    summary = per_fold[keys].drop_duplicates().set_index(keys)
+    for metric in metrics:
+        stats = summarize_folds(per_fold.rename(columns={metric: "value"}), keys)
+        summary[metric] = stats.set_index(keys)["mean"]
+    for (repeat, fold), scores in per_fold.groupby(["repeat", "fold"], sort=False):
+        values = ", ".join(
+            f"{row.generator} ({row.learner}) {row.auc:.3f}"
+            for row in scores.itertuples(index=False)
+        )
+        notes.append(f"Benchmark repeat {repeat}, fold {fold} AUC: {values}")
+    return summary.reset_index().assign(seed=np.nan, p_holm=np.nan), notes
 
 
 def write_c2st_appendix_pages(pdf, report_title: str, scores: pd.DataFrame, notes: list[str]) -> None:

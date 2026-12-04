@@ -52,6 +52,18 @@ deficit**, and just above zero, where it has **33.9 points of excess mass**.
 
 ![Payment distributions and signed mass gaps near zero](docs/assets/point_mass_smearing.png)
 
+### Rank weaknesses
+
+```python
+findings = ss.rank_weaknesses(report, top_k=3)
+print(findings[["family", "rank", "columns", "region", "severity"]])
+```
+
+Rankings use discrepancies from the holdout within each diagnostic family.
+For a comparison or cross-validation report, pass `generator="candidate"`
+and optionally `baseline="baseline"` for differences on matched runs.
+Use `coverage=True` during evaluation to include pair support counts.
+
 ## Case studies
 
 | Notebook | What SynthScore helps investigate |

@@ -4,6 +4,7 @@ from . import preprocessing, reporting
 from ._compare import ComparisonReport, compare_runs
 from ._diagnose import diagnose
 from ._evaluate import CrossValidationReport, evaluate_samples
+from ._ranking import rank_weaknesses
 from ._samples import make_splits
 from .metrics import (
     conditional,
@@ -51,6 +52,7 @@ __all__ = [
     "point_mass",
     "predictive",
     "preprocessing",
+    "rank_weaknesses",
     "rare_slices",
     "reporting",
 ]

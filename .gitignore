@@ -4,6 +4,8 @@ __pycache__/
 build/
 dist/
 .venv/
+.ci-venv/
+.ci-venv*/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

@@ -266,6 +266,8 @@ def utility(
     leakage. Multivariate gain is ``S_all - S_best_single`` on the primary metric
     (accuracy or R²). Multi-predictor need is not claimed to be an interaction.
 
+    With profiling enabled and no explicit ``n_train``, reserve the selection
+    sample before choosing the largest matched fit size, when support allows.
     If select support is insufficient, legacy all-predictor ``scores`` still run;
     only ``profiles`` / ``curves`` are marked ``insufficient_select_support``.
     """
@@ -316,7 +318,13 @@ def utility(
         real_obs = real_p.loc[observed(real_p)]
         synth_obs = synth_p.loc[observed(synth_p)]
         hold_obs = holdout.loc[observed(holdout)]
-        n = min(len(real_obs), len(synth_obs)) if n_train is None else n_train
+        available = min(len(real_obs), len(synth_obs))
+        n = available if n_train is None else n_train
+        select_n = 0
+        if dependency_profile:
+            select_n = int(n_select) if n_select is not None else max(20, min(100, len(real_obs) // 5))
+            if n_train is None and len(real_obs) - select_n >= 10:
+                n = min(n, len(real_obs) - select_n)
         base = {
             "target": target,
             "task": "classification" if classification else "regression",
@@ -329,7 +337,7 @@ def utility(
             "n_train": n,
         }
         ref_fields = _reference_task_fields(real_obs[target], classification=classification)
-        if not features or min(n, len(hold_obs)) < 10 or n > min(len(real_obs), len(synth_obs)):
+        if not features or min(n, len(hold_obs)) < 10 or n > available:
             for learner in learners:
                 score_rows.append({**base, "learner": learner, "status": "insufficient_support"})
                 if dependency_profile:
@@ -342,23 +350,15 @@ def utility(
             continue
 
         rng = np.random.default_rng(seed)
-        select_n = 0
-        can_profile = False
+        can_profile = dependency_profile and len(real_obs) >= n + select_n
         real_select = None
         real_pool = real_obs
-        if dependency_profile:
-            select_n = (
-                int(n_select)
-                if n_select is not None
-                else max(20, min(100, len(real_obs) // 5))
-            )
-            can_profile = len(real_obs) >= n + select_n
-            if can_profile:
-                select_idx = rng.choice(len(real_obs), select_n, replace=False)
-                select_mask = np.zeros(len(real_obs), dtype=bool)
-                select_mask[select_idx] = True
-                real_select = real_obs.iloc[select_idx].reset_index(drop=True)
-                real_pool = real_obs.iloc[~select_mask].reset_index(drop=True)
+        if can_profile:
+            select_idx = rng.choice(len(real_obs), select_n, replace=False)
+            select_mask = np.zeros(len(real_obs), dtype=bool)
+            select_mask[select_idx] = True
+            real_select = real_obs.iloc[select_idx].reset_index(drop=True)
+            real_pool = real_obs.iloc[~select_mask].reset_index(drop=True)
 
         real_fit = draw_rows(real_pool, n, rng)
         synth_fit = draw_rows(synth_obs, n, rng)

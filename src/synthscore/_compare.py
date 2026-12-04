@@ -34,6 +34,8 @@ class ComparisonReport:
     #: Cached pooled generator tables; prefer ``seed_samples`` as the source of truth.
     _samples: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False, compare=False)
 
+    input_indexed: frozenset[str] = frozenset()
+
     @property
     def target_label(self) -> str:
         return TARGETS[self.target]
@@ -120,10 +122,10 @@ def score_runs(
     reference: pd.DataFrame | None,
     baseline: str | None,
     target: str,
-    extra_scores: Callable[[str, int], Mapping[str, float]] | None = None,
+    extra_report: Callable[[str, int], MetricReport] | None = None,
     **diagnose_options: Any,
 ) -> ComparisonReport:
-    """:func:`compare_runs`, plus optional scores for each ``(generator, seed)``."""
+    """:func:`compare_runs`, plus optional metrics for each ``(generator, seed)``."""
     if not runs or any(not samples for samples in runs.values()):
         raise ValueError("provide at least one generator and one run per generator")
     if target not in TARGETS:
@@ -143,8 +145,6 @@ def score_runs(
                 real, sample, schema, reference=reference, _cutoff_cache=cutoff_cache,
                 follow_up_columns=caller_follow_up or None, **options,
             )
-            if extra_scores is not None:
-                report.scores.update(extra_scores(generator, seed))
             reports[generator][seed] = report
 
     if not full:
@@ -169,9 +169,14 @@ def score_runs(
                         real, sample, schema, reference=reference,
                         _cutoff_cache=cutoff_cache, follow_up_columns=shared, **options,
                     )
-                    if extra_scores is not None:
-                        report.scores.update(extra_scores(generator, seed))
                     reports[generator][seed] = report
+
+    if extra_report is not None:
+        for generator, by_seed in reports.items():
+            for seed, report in by_seed.items():
+                extra = extra_report(generator, seed)
+                report.scores.update(extra.scores)
+                report.details.update(extra.details)
 
     rows = [
         {"generator": generator, "seed": seed, "metric": metric, "value": value}
@@ -183,7 +188,7 @@ def score_runs(
     paired = None if baseline is None else paired_differences(per_seed, baseline)
     seed_samples = {
         generator: {
-            seed: schema.prepare(sample)
+            seed: schema.prepare(sample).set_axis(sample.index)
             for seed, sample in sorted(samples.items())
         }
         for generator, samples in runs.items()
@@ -204,7 +209,7 @@ def score_runs(
         summarize_runs(per_seed),
         paired,
         target,
-        schema.prepare(real),
+        schema.prepare(real).set_axis(real.index),
         seed_samples=seed_samples,
         schema=schema,
         coverage=coverage,
